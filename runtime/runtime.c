@@ -1,6 +1,7 @@
 #include <io.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 
 int64_t loom_print_int_rt(int64_t value, int64_t fd)
 {
@@ -36,4 +37,22 @@ int64_t loom_print_int_rt(int64_t value, int64_t fd)
     buf[i++] = '\n';
 
     return (int64_t)_write((int)fd, buf, (unsigned)i);
+}
+
+int64_t main_loom_print_int_rt(int64_t value, int64_t fd) {
+    return loom_print_int_rt(value, fd);
+}
+
+int64_t _loom_sys_write(int64_t fd, const void *buf, int64_t count) {
+    return (int64_t)_write((int)fd, buf, (unsigned)count);
+}
+
+int64_t loom_strlen(const char *s) {
+    int64_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+void console_print_float(double f) {
+    printf("%f\n", f);
 }
