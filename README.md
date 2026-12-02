@@ -126,8 +126,8 @@ arith.exe
 ```text
 cpp        0.4734s   (0.99x)
 c          0.4782s   (1.00x)
-loom       0.4973s   (3.87x)
-nodejs     2.6305s   (1.05x)
+loom       0.4973s   (1.05x)
+nodejs     2.6305s   (5.50x)
 python    37.7501s   (78.95x)
 ```
 
