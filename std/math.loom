@@ -1,0 +1,173 @@
+module math
+
+extern fn _loom_sin(x: f64) -> f64
+extern fn _loom_cos(x: f64) -> f64
+extern fn _loom_tan(x: f64) -> f64
+extern fn _loom_asin(x: f64) -> f64
+extern fn _loom_acos(x: f64) -> f64
+extern fn _loom_atan(x: f64) -> f64
+extern fn _loom_atan2(y: f64, x: f64) -> f64
+
+extern fn _loom_sqrt(x: f64) -> f64
+extern fn _loom_cbrt(x: f64) -> f64
+extern fn _loom_pow(base: f64, exp: f64) -> f64
+extern fn _loom_exp(x: f64) -> f64
+extern fn _loom_log(x: f64) -> f64
+extern fn _loom_log2(x: f64) -> f64
+extern fn _loom_log10(x: f64) -> f64
+
+extern fn _loom_floor(x: f64) -> f64
+extern fn _loom_ceil(x: f64) -> f64
+extern fn _loom_round(x: f64) -> f64
+extern fn _loom_trunc(x: f64) -> f64
+extern fn _loom_fmod(x: f64, y: f64) -> f64
+extern fn _loom_fabs(x: f64) -> f64
+extern fn _loom_hypot(x: f64, y: f64) -> f64
+
+// =========================================================================
+// Mathematical constants (as functions since const is integer-only)
+// =========================================================================
+
+export fn pi() -> f64 { ret 3.14159265358979323846 }
+export fn tau() -> f64 { ret 6.28318530717958647692 }
+export fn half_pi() -> f64 { ret 1.57079632679489661923 }
+export fn e() -> f64 { ret 2.71828182845904523536 }
+export fn ln2() -> f64 { ret 0.69314718055994530942 }
+export fn ln10() -> f64 { ret 2.30258509299404568402 }
+export fn sqrt2() -> f64 { ret 1.41421356237309504880 }
+
+// =========================================================================
+// Angle conversion
+// =========================================================================
+
+export fn deg_to_rad(deg: f64) -> f64 {
+    ret deg * (3.14159265358979323846 / 180.0)
+}
+
+export fn rad_to_deg(rad: f64) -> f64 {
+    ret rad * (180.0 / 3.14159265358979323846)
+}
+
+// =========================================================================
+// Trigonometry
+// =========================================================================
+
+export fn sin(x: f64) -> f64 { ret _loom_sin(x) }
+export fn cos(x: f64) -> f64 { ret _loom_cos(x) }
+export fn tan(x: f64) -> f64 { ret _loom_tan(x) }
+export fn asin(x: f64) -> f64 { ret _loom_asin(x) }
+export fn acos(x: f64) -> f64 { ret _loom_acos(x) }
+export fn atan(x: f64) -> f64 { ret _loom_atan(x) }
+export fn atan2(y: f64, x: f64) -> f64 { ret _loom_atan2(y, x) }
+
+// =========================================================================
+// Powers, roots & logarithms
+// =========================================================================
+
+export fn sqrt(x: f64) -> f64 { ret _loom_sqrt(x) }
+export fn cbrt(x: f64) -> f64 { ret _loom_cbrt(x) }
+export fn pow(base: f64, exp: f64) -> f64 { ret _loom_pow(base, exp) }
+export fn exp(x: f64) -> f64 { ret _loom_exp(x) }
+export fn log(x: f64) -> f64 { ret _loom_log(x) }
+export fn log2(x: f64) -> f64 { ret _loom_log2(x) }
+export fn log10(x: f64) -> f64 { ret _loom_log10(x) }
+export fn hypot(x: f64, y: f64) -> f64 { ret _loom_hypot(x, y) }
+
+// =========================================================================
+// Rounding & floating-point helpers
+// =========================================================================
+
+export fn floor(x: f64) -> f64 { ret _loom_floor(x) }
+export fn ceil(x: f64) -> f64 { ret _loom_ceil(x) }
+export fn round(x: f64) -> f64 { ret _loom_round(x) }
+export fn trunc(x: f64) -> f64 { ret _loom_trunc(x) }
+export fn fmod(x: f64, y: f64) -> f64 { ret _loom_fmod(x, y) }
+export fn fabs(x: f64) -> f64 { ret _loom_fabs(x) }
+
+export fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { ret a }
+    ret b
+}
+
+export fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { ret a }
+    ret b
+}
+
+export fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { ret lo }
+    if x > hi { ret hi }
+    ret x
+}
+
+export fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    ret a + (b - a) * t
+}
+
+export fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    ret fabs(a - b) <= eps
+}
+
+// =========================================================================
+// Integer math (i64)
+// =========================================================================
+
+export fn abs_i64(x: i64) -> i64 {
+    if x < 0 { ret 0 - x }
+    ret x
+}
+
+export fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { ret a }
+    ret b
+}
+
+export fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { ret a }
+    ret b
+}
+
+export fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { ret lo }
+    if x > hi { ret hi }
+    ret x
+}
+
+export fn sign_i64(x: i64) -> i64 {
+    if x < 0 { ret -1 }
+    if x > 0 { ret 1 }
+    ret 0
+}
+
+export fn pow_i64(base: i64, exp: i64) -> i64 {
+    if exp < 0 { ret 0 }
+    res: i64 = 1
+    b: i64 = base
+    e: i64 = exp
+    while e > 0 {
+        if (e & 1) != 0 {
+            res = res * b
+        }
+        b = b * b
+        e = e >> 1
+    }
+    ret res
+}
+
+export fn gcd(a: i64, b: i64) -> i64 {
+    x: i64 = abs_i64(a)
+    y: i64 = abs_i64(b)
+    while y != 0 {
+        t: i64 = x % y
+        x = y
+        y = t
+    }
+    ret x
+}
+
+export fn lcm(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 {
+        ret 0
+    }
+    ret abs_i64(a / gcd(a, b)) * abs_i64(b)
+}

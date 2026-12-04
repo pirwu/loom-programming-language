@@ -1,0 +1,236 @@
+module mem
+
+extern fn _loom_memcpy(dst: ptr<u8>, src: ptr<u8>, n: i64) -> ptr<u8>
+extern fn _loom_memmove(dst: ptr<u8>, src: ptr<u8>, n: i64) -> ptr<u8>
+extern fn _loom_memset(dst: ptr<u8>, val: i32, n: i64) -> ptr<u8>
+extern fn _loom_memcmp(a: ptr<u8>, b: ptr<u8>, n: i64) -> i64
+extern fn _loom_memchr(buf: ptr<u8>, val: i32, n: i64) -> ptr<u8>
+
+struct Bytes {
+    p: ptr<u8>
+    n: i64
+}
+
+export fn copy(dst: ptr<u8>, src: ptr<u8>, n: i64) -> void {
+    if n <= 0 || dst == null || src == null || dst == src {
+        ret
+    }
+    _loom_memcpy(dst, src, n)
+    ret
+}
+
+export fn move(dst: ptr<u8>, src: ptr<u8>, n: i64) -> void {
+    if n <= 0 || dst == null || src == null || dst == src {
+        ret
+    }
+    _loom_memmove(dst, src, n)
+    ret
+}
+
+export fn set(dst: ptr<u8>, val: u8, n: i64) -> void {
+    if n <= 0 || dst == null {
+        ret
+    }
+    _loom_memset(dst, val as i32, n)
+    ret
+}
+
+export fn zero(dst: ptr<u8>, n: i64) -> void {
+    if n <= 0 || dst == null {
+        ret
+    }
+    _loom_memset(dst, 0, n)
+    ret
+}
+
+export fn cmp(a: ptr<u8>, b: ptr<u8>, n: i64) -> i64 {
+    if n <= 0 || a == b {
+        ret 0
+    }
+    ret _loom_memcmp(a, b, n)
+}
+
+export fn eq(a: ptr<u8>, b: ptr<u8>, n: i64) -> bool {
+    if n <= 0 || a == b {
+        ret true
+    }
+    if a == null || b == null {
+        ret false
+    }
+    ret _loom_memcmp(a, b, n) == 0
+}
+
+export fn alloc_zeroed(n: i64) -> ptr<u8> {
+    if n <= 0 {
+        ret null
+    }
+    p: ptr<u8> = alloc(n)
+    if p != null {
+        zero(p, n)
+    }
+    ret p
+}
+
+export fn clone(src: ptr<u8>, n: i64) -> ptr<u8> {
+    if src == null || n <= 0 {
+        ret null
+    }
+    dst: ptr<u8> = alloc(n)
+    if dst != null {
+        copy(dst, src, n)
+    }
+    ret dst
+}
+
+export fn find_byte(buf: ptr<u8>, n: i64, needle: u8) -> i64 {
+    if buf == null || n <= 0 {
+        ret -1
+    }
+    i: i64 = 0
+    while i < n {
+        if buf[i] == needle {
+            ret i
+        }
+        i = i + 1
+    }
+    ret -1
+}
+
+export fn find_last_byte(buf: ptr<u8>, n: i64, needle: u8) -> i64 {
+    if buf == null || n <= 0 {
+        ret -1
+    }
+    i: i64 = n - 1
+    while i >= 0 {
+        if buf[i] == needle {
+            ret i
+        }
+        i = i - 1
+    }
+    ret -1
+}
+
+export fn contains_byte(buf: ptr<u8>, n: i64, needle: u8) -> bool {
+    ret find_byte(buf, n, needle) >= 0
+}
+
+export fn find_bytes(haystack: ptr<u8>, hlen: i64, needle: ptr<u8>, nlen: i64) -> i64 {
+    if haystack == null || needle == null || nlen <= 0 || hlen < nlen {
+        ret -1
+    }
+    limit: i64 = hlen - nlen
+    i: i64 = 0
+    first: u8 = needle[0]
+    while i <= limit {
+        if haystack[i] == first {
+            if eq(haystack + i, needle, nlen) {
+                ret i
+            }
+        }
+        i = i + 1
+    }
+    ret -1
+}
+
+export fn reverse(buf: ptr<u8>, n: i64) -> void {
+    if buf == null || n <= 1 {
+        ret
+    }
+    l: i64 = 0
+    r: i64 = n - 1
+    while l < r {
+        tmp: u8 = buf[l]
+        buf[l] = buf[r]
+        buf[r] = tmp
+        l = l + 1
+        r = r - 1
+    }
+    ret
+}
+
+export fn swap_ranges(a: ptr<u8>, b: ptr<u8>, n: i64) -> void {
+    if a == null || b == null || n <= 0 || a == b {
+        ret
+    }
+    i: i64 = 0
+    while i < n {
+        tmp: u8 = a[i]
+        a[i] = b[i]
+        b[i] = tmp
+        i = i + 1
+    }
+    ret
+}
+
+export fn read_u16(p: ptr<u8>, off: i64) -> u16 {
+    b0: u16 = p[off] as u16
+    b1: u16 = p[off + 1] as u16
+    ret b0 | (b1 << 8)
+}
+
+export fn read_u32(p: ptr<u8>, off: i64) -> u32 {
+    b0: u32 = p[off] as u32
+    b1: u32 = p[off + 1] as u32
+    b2: u32 = p[off + 2] as u32
+    b3: u32 = p[off + 3] as u32
+    ret b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+export fn read_u64(p: ptr<u8>, off: i64) -> u64 {
+    lo: u64 = read_u32(p, off) as u64
+    hi: u64 = read_u32(p, off + 4) as u64
+    ret lo | (hi << 32)
+}
+
+export fn write_u16(p: ptr<u8>, off: i64, x: u16) -> void {
+    p[off] = (x & 0xFF) as u8
+    p[off + 1] = ((x >> 8) & 0xFF) as u8
+    ret
+}
+
+export fn write_u32(p: ptr<u8>, off: i64, x: u32) -> void {
+    p[off] = (x & 0xFF) as u8
+    p[off + 1] = ((x >> 8) & 0xFF) as u8
+    p[off + 2] = ((x >> 16) & 0xFF) as u8
+    p[off + 3] = ((x >> 24) & 0xFF) as u8
+    ret
+}
+
+export fn write_u64(p: ptr<u8>, off: i64, x: u64) -> void {
+    write_u32(p, off, (x & 0xFFFFFFFF) as u32)
+    write_u32(p, off + 4, ((x >> 32) & 0xFFFFFFFF) as u32)
+    ret
+}
+
+export fn bytes_from(p: ptr<u8>, n: i64) -> Bytes {
+    b: Bytes
+    b.p = p
+    b.n = n
+    ret b
+}
+
+export fn bytes_sub(b: Bytes, start: i64, end: i64) -> Bytes {
+    s: i64 = start
+    e: i64 = end
+    if s < 0 { s = 0 }
+    if e > b.n { e = b.n }
+    if s > e { s = e }
+    res: Bytes
+    res.p = b.p + s
+    res.n = e - s
+    ret res
+}
+
+export fn bytes_eq(a: Bytes, b: Bytes) -> bool {
+    if a.n != b.n {
+        ret false
+    }
+    ret eq(a.p, b.p, a.n)
+}
+
+export fn bytes_clone(b: Bytes) -> Bytes {
+    res: Bytes
+    res.p = clone(b.p, b.n)
+    res.n = b.n
+    ret res
+}

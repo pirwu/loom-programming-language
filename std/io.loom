@@ -1,0 +1,618 @@
+module io
+
+extern fn fopen(path: ptr<u8>, mode: ptr<u8>) -> ptr<u8>
+extern fn fclose(f: ptr<u8>) -> i32
+extern fn fread(buf: ptr<u8>, sz: u64, n: u64, f: ptr<u8>) -> u64
+extern fn fwrite(buf: ptr<u8>, sz: u64, n: u64, f: ptr<u8>) -> u64
+extern fn fseek(f: ptr<u8>, off: i64, whence: i32) -> i32
+extern fn ftell(f: ptr<u8>) -> i64
+extern fn fflush(f: ptr<u8>) -> i32
+extern fn feof(f: ptr<u8>) -> i32
+extern fn ferror(f: ptr<u8>) -> i32
+extern fn remove(path: ptr<u8>) -> i32
+extern fn rename(old_path: ptr<u8>, new_path: ptr<u8>) -> i32
+
+extern fn _read(fd: i32, buf: ptr<u8>, n: u32) -> i32
+extern fn _write(fd: i32, buf: ptr<u8>, n: u32) -> i32
+extern fn strlen(s: ptr<u8>) -> u64
+
+const SEEK_SET: i32 = 0
+const SEEK_CUR: i32 = 1
+const SEEK_END: i32 = 2
+
+fn mem_zero(dst: ptr<u8>, n: i64) -> void {
+    i: i64 = 0
+    while i < n {
+        dst[i] = 0
+        i = i + 1
+    }
+    ret
+}
+
+fn mem_copy(dst: ptr<u8>, src: ptr<u8>, n: i64) -> void {
+    i: i64 = 0
+    while i < n {
+        dst[i] = src[i]
+        i = i + 1
+    }
+    ret
+}
+
+struct Str {
+    p: ptr<u8>
+    n: i64
+}
+
+struct File {
+    f: ptr<u8>
+}
+
+export fn file_open(path: ptr<u8>, mode: ptr<u8>) -> File {
+    res: File
+    res.f = fopen(path, mode)
+    ret res
+}
+
+export fn file_close(f: File) -> void {
+    if f.f != null {
+        fclose(f.f)
+    }
+    ret
+}
+
+export fn file_is_open(f: File) -> bool {
+    ret f.f != null
+}
+
+export fn file_read(f: File, buf: ptr<u8>, n: i64) -> i64 {
+    if f.f == null || n <= 0 {
+        ret 0
+    }
+    ret fread(buf, 1, n as u64, f.f) as i64
+}
+
+export fn file_write(f: File, buf: ptr<u8>, n: i64) -> i64 {
+    if f.f == null || n <= 0 {
+        ret 0
+    }
+    ret fwrite(buf, 1, n as u64, f.f) as i64
+}
+
+export fn file_seek(f: File, off: i64, whence: i32) -> bool {
+    if f.f == null {
+        ret false
+    }
+    ret fseek(f.f, off, whence) == 0
+}
+
+export fn file_tell(f: File) -> i64 {
+    if f.f == null {
+        ret -1
+    }
+    ret ftell(f.f)
+}
+
+export fn file_flush(f: File) -> bool {
+    if f.f == null {
+        ret false
+    }
+    ret fflush(f.f) == 0
+}
+
+export fn file_eof(f: File) -> bool {
+    if f.f == null {
+        ret true
+    }
+    ret feof(f.f) != 0
+}
+
+export fn file_error(f: File) -> bool {
+    if f.f == null {
+        ret true
+    }
+    ret ferror(f.f) != 0
+}
+
+struct StdFile {
+    fd: i32
+}
+
+export fn stdout() -> StdFile {
+    s: StdFile
+    s.fd = 1
+    ret s
+}
+
+export fn stderr() -> StdFile {
+    s: StdFile
+    s.fd = 2
+    ret s
+}
+
+export fn stdin() -> StdFile {
+    s: StdFile
+    s.fd = 0
+    ret s
+}
+
+export fn stdfile_write(s: StdFile, buf: ptr<u8>, n: i64) -> i64 {
+    if n <= 0 {
+        ret 0
+    }
+    ret _write(s.fd, buf, n as u32) as i64
+}
+
+export fn stdfile_read(s: StdFile, buf: ptr<u8>, n: i64) -> i64 {
+    if n <= 0 {
+        ret 0
+    }
+    ret _read(s.fd, buf, n as u32) as i64
+}
+
+export fn read_file(path: ptr<u8>) -> Str {
+    res: Str
+    res.p = null
+    res.n = 0
+    f: File = file_open(path, "rb")
+    if !file_is_open(f) {
+        ret res
+    }
+    file_seek(f, 0, SEEK_END)
+    size: i64 = file_tell(f)
+    file_seek(f, 0, SEEK_SET)
+    if size <= 0 {
+        file_close(f)
+        ret res
+    }
+    buf: ptr<u8> = alloc(size + 1)
+    mem_zero(buf, size + 1)
+    got: i64 = file_read(f, buf, size)
+    file_close(f)
+    res.p = buf
+    res.n = got
+    ret res
+}
+
+export fn write_file(path: ptr<u8>, data: ptr<u8>, n: i64) -> bool {
+    f: File = file_open(path, "wb")
+    if !file_is_open(f) {
+        ret false
+    }
+    wrote: i64 = file_write(f, data, n)
+    file_close(f)
+    ret wrote == n
+}
+
+export fn file_exists(path: ptr<u8>) -> bool {
+    f: File = file_open(path, "rb")
+    if !file_is_open(f) {
+        ret false
+    }
+    file_close(f)
+    ret true
+}
+
+export fn delete_file(path: ptr<u8>) -> bool {
+    ret remove(path) == 0
+}
+
+export fn rename_file(old_path: ptr<u8>, new_path: ptr<u8>) -> bool {
+    ret rename(old_path, new_path) == 0
+}
+
+struct Reader {
+    p: ptr<u8>
+    n: i64
+    pos: i64
+    owns: bool
+    line: i64
+    col: i64
+}
+
+export fn reader_new(p: ptr<u8>, n: i64, owns: bool) -> Reader {
+    r: Reader
+    r.p = p
+    r.n = n
+    r.pos = 0
+    r.owns = owns
+    r.line = 1
+    r.col = 1
+    ret r
+}
+
+export fn reader_from_str(s: Str, owns: bool) -> Reader {
+    ret reader_new(s.p, s.n, owns)
+}
+
+export fn reader_free(r: ptr<Reader>) -> void {
+    if r.owns && r.p != null {
+        free(r.p)
+        r.p = null
+    }
+    ret
+}
+
+export fn reader_len(r: ptr<Reader>) -> i64 {
+    ret r.n
+}
+
+export fn reader_pos(r: ptr<Reader>) -> i64 {
+    ret r.pos
+}
+
+export fn reader_line(r: ptr<Reader>) -> i64 {
+    ret r.line
+}
+
+export fn reader_col(r: ptr<Reader>) -> i64 {
+    ret r.col
+}
+
+export fn reader_eof(r: ptr<Reader>) -> bool {
+    ret r.pos >= r.n
+}
+
+export fn reader_peek(r: ptr<Reader>) -> u8 {
+    if r.pos >= r.n {
+        ret 0
+    }
+    p: ptr<u8> = r.p
+    ret p[r.pos]
+}
+
+export fn reader_peek_at(r: ptr<Reader>, off: i64) -> u8 {
+    i: i64 = r.pos + off
+    if i < 0 || i >= r.n {
+        ret 0
+    }
+    p: ptr<u8> = r.p
+    ret p[i]
+}
+
+export fn reader_advance(r: ptr<Reader>) -> u8 {
+    if r.pos >= r.n {
+        ret 0
+    }
+    p: ptr<u8> = r.p
+    c: u8 = p[r.pos]
+    r.pos = r.pos + 1
+    if c == 10 {
+        r.line = r.line + 1
+        r.col = 1
+    } else {
+        r.col = r.col + 1
+    }
+    ret c
+}
+
+export fn reader_match(r: ptr<Reader>, expected: u8) -> bool {
+    if r.pos >= r.n {
+        ret false
+    }
+    p: ptr<u8> = r.p
+    if p[r.pos] != expected {
+        ret false
+    }
+    r.pos = r.pos + 1
+    r.col = r.col + 1
+    ret true
+}
+
+export fn reader_line_str(r: ptr<Reader>) -> Str {
+    start: i64 = r.pos
+    p: ptr<u8> = r.p
+    while r.pos < r.n && p[r.pos] != 10 {
+        r.pos = r.pos + 1
+    }
+    end: i64 = r.pos
+    if r.pos < r.n && p[r.pos] == 10 {
+        r.pos = r.pos + 1
+        r.line = r.line + 1
+        r.col = 1
+    }
+    res: Str
+    res.p = p + start
+    res.n = end - start
+    ret res
+}
+
+export fn reader_rest(r: ptr<Reader>) -> Str {
+    res: Str
+    res.p = r.p + r.pos
+    res.n = r.n - r.pos
+    r.pos = r.n
+    ret res
+}
+
+struct Writer {
+    p: ptr<u8>
+    n: i64
+    cap: i64
+}
+
+export fn writer_with_cap(cap: i64) -> Writer {
+    c: i64 = cap
+    if c < 64 {
+        c = 64
+    }
+    w: Writer
+    w.p = alloc(c)
+    w.n = 0
+    w.cap = c
+    ret w
+}
+
+export fn writer_init(w: ptr<Writer>, cap: i64) -> void {
+    c: i64 = cap
+    if c < 64 {
+        c = 64
+    }
+    w.p = alloc(c)
+    w.n = 0
+    w.cap = c
+    ret
+}
+
+export fn writer_new(w: ptr<Writer>) -> void {
+    writer_init(w, 256)
+    ret
+}
+
+export fn writer_free(w: ptr<Writer>) -> void {
+    if w.p != null {
+        free(w.p)
+        w.p = null
+    }
+    w.n = 0
+    w.cap = 0
+    ret
+}
+
+fn writer_grow(w: ptr<Writer>, need: i64) -> void {
+    if w.n + need <= w.cap {
+        ret
+    }
+    new_cap: i64 = w.cap
+    if new_cap < 64 {
+        new_cap = 64
+    }
+    while new_cap < w.n + need {
+        new_cap = new_cap * 2
+    }
+    if w.p == null {
+        w.p = alloc(new_cap)
+    } else {
+        w.p = realloc(w.p, new_cap)
+    }
+    w.cap = new_cap
+    ret
+}
+
+export fn writer_len(w: ptr<Writer>) -> i64 {
+    ret w.n
+}
+
+export fn writer_bytes(w: ptr<Writer>) -> ptr<u8> {
+    ret w.p
+}
+
+export fn writer_str(w: ptr<Writer>) -> Str {
+    res: Str
+    res.p = w.p
+    res.n = w.n
+    ret res
+}
+
+export fn writer_byte(w: ptr<Writer>, c: u8) -> void {
+    writer_grow(w, 1)
+    p: ptr<u8> = w.p
+    p[w.n] = c
+    w.n = w.n + 1
+    ret
+}
+
+export fn writer_bytes_put(w: ptr<Writer>, src: ptr<u8>, n: i64) -> void {
+    if n <= 0 {
+        ret
+    }
+    writer_grow(w, n)
+    i: i64 = 0
+    while i < n {
+        p: ptr<u8> = w.p
+        p[w.n + i] = src[i]
+        i = i + 1
+    }
+    w.n = w.n + n
+    ret
+}
+
+export fn writer_str_put(w: ptr<Writer>, s: Str) -> void {
+    writer_bytes_put(w, s.p, s.n)
+    ret
+}
+
+export fn writer_cstr(w: ptr<Writer>, s: ptr<u8>) -> void {
+    if s == null {
+        ret
+    }
+    n: i64 = strlen(s) as i64
+    writer_bytes_put(w, s, n)
+    ret
+}
+
+export fn writer_u8(w: ptr<Writer>, x: u8) -> void {
+    writer_byte(w, x)
+    ret
+}
+
+export fn writer_u16(w: ptr<Writer>, x: u16) -> void {
+    writer_byte(w, (x & 0xFF) as u8)
+    writer_byte(w, ((x >> 8) & 0xFF) as u8)
+    ret
+}
+
+export fn writer_u32(w: ptr<Writer>, x: u32) -> void {
+    writer_byte(w, (x & 0xFF) as u8)
+    writer_byte(w, ((x >> 8) & 0xFF) as u8)
+    writer_byte(w, ((x >> 16) & 0xFF) as u8)
+    writer_byte(w, ((x >> 24) & 0xFF) as u8)
+    ret
+}
+
+export fn writer_u64(w: ptr<Writer>, x: u64) -> void {
+    writer_u32(w, (x & 0xFFFFFFFF) as u32)
+    writer_u32(w, ((x >> 32) & 0xFFFFFFFF) as u32)
+    ret
+}
+
+export fn writer_i8(w: ptr<Writer>, x: i8) -> void {
+    writer_byte(w, x as u8)
+    ret
+}
+
+export fn writer_i16(w: ptr<Writer>, x: i16) -> void {
+    writer_u16(w, x as u16)
+    ret
+}
+
+export fn writer_i32(w: ptr<Writer>, x: i32) -> void {
+    writer_u32(w, x as u32)
+    ret
+}
+
+export fn writer_i64(w: ptr<Writer>, x: i64) -> void {
+    writer_u64(w, x as u64)
+    ret
+}
+
+export fn writer_patch_u16(w: ptr<Writer>, off: i64, x: u16) -> void {
+    if off < 0 || off + 2 > w.n {
+        ret
+    }
+    p: ptr<u8> = w.p
+    p[off] = (x & 0xFF) as u8
+    p[off + 1] = ((x >> 8) & 0xFF) as u8
+    ret
+}
+
+export fn writer_patch_u32(w: ptr<Writer>, off: i64, x: u32) -> void {
+    if off < 0 || off + 4 > w.n {
+        ret
+    }
+    p: ptr<u8> = w.p
+    p[off] = (x & 0xFF) as u8
+    p[off + 1] = ((x >> 8) & 0xFF) as u8
+    p[off + 2] = ((x >> 16) & 0xFF) as u8
+    p[off + 3] = ((x >> 24) & 0xFF) as u8
+    ret
+}
+
+export fn writer_zeros(w: ptr<Writer>, count: i64) -> void {
+    i: i64 = 0
+    while i < count {
+        writer_byte(w, 0)
+        i = i + 1
+    }
+    ret
+}
+
+export fn writer_align(w: ptr<Writer>, align: i64) -> void {
+    if align <= 1 {
+        ret
+    }
+    rem: i64 = w.n % align
+    if rem != 0 {
+        writer_zeros(w, align - rem)
+    }
+    ret
+}
+
+export fn writer_int(w: ptr<Writer>, x: i64) -> void {
+    buf: [32]u8
+    v: i64 = x
+    neg: bool = false
+    if v < 0 {
+        neg = true
+        v = 0 - v
+    }
+    if v == 0 {
+        writer_byte(w, 48)
+        ret
+    }
+    i: i64 = 31
+    while v > 0 {
+        d: i64 = v % 10
+        buf[i] = (d as u8) + 48
+        i = i - 1
+        v = v / 10
+    }
+    if neg {
+        buf[i] = 45
+        i = i - 1
+    }
+    start: i64 = i + 1
+    j: i64 = start
+    while j < 32 {
+        writer_byte(w, buf[j])
+        j = j + 1
+    }
+    ret
+}
+
+export fn writer_uint(w: ptr<Writer>, x: u64) -> void {
+    buf: [32]u8
+    if x == 0 {
+        writer_byte(w, 48)
+        ret
+    }
+    v: u64 = x
+    i: i64 = 31
+    while v > 0 {
+        d: u64 = v % 10
+        buf[i] = (d as u8) + 48
+        i = i - 1
+        v = v / 10
+    }
+    start: i64 = i + 1
+    j: i64 = start
+    while j < 32 {
+        writer_byte(w, buf[j])
+        j = j + 1
+    }
+    ret
+}
+
+export fn writer_hex(w: ptr<Writer>, x: u64) -> void {
+    buf: [16]u8
+    if x == 0 {
+        writer_byte(w, 48)
+        ret
+    }
+    v: u64 = x
+    i: i64 = 15
+    while v > 0 {
+        d: u64 = v & 0xF
+        if d < 10 {
+            buf[i] = (d as u8) + 48
+        } else {
+            buf[i] = (d as u8) + 87
+        }
+        i = i - 1
+        v = v >> 4
+    }
+    start: i64 = i + 1
+    j: i64 = start
+    while j < 16 {
+        writer_byte(w, buf[j])
+        j = j + 1
+    }
+    ret
+}
+
+export fn writer_flush_to_file(w: ptr<Writer>, f: File) -> i64 {
+    ret file_write(f, w.p, w.n)
+}
+
+export fn writer_save(w: ptr<Writer>, path: ptr<u8>) -> bool {
+    ret write_file(path, w.p, w.n)
+}

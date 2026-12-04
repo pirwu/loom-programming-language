@@ -1,0 +1,551 @@
+module string
+
+import mem
+
+extern fn loom_strlen(s: ptr<u8>) -> i64
+
+struct Str {
+    p: ptr<u8>
+    n: i64
+}
+
+export fn is_space(c: u8) -> bool {
+    ret c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+}
+
+export fn is_digit(c: u8) -> bool {
+    ret c >= 48 && c <= 57
+}
+
+export fn is_upper(c: u8) -> bool {
+    ret c >= 65 && c <= 90
+}
+
+export fn is_lower(c: u8) -> bool {
+    ret c >= 97 && c <= 122
+}
+
+export fn is_alpha(c: u8) -> bool {
+    ret is_upper(c) || is_lower(c)
+}
+
+export fn is_alnum(c: u8) -> bool {
+    ret is_alpha(c) || is_digit(c)
+}
+
+export fn char_to_upper(c: u8) -> u8 {
+    if is_lower(c) {
+        ret c - 32
+    }
+    ret c
+}
+
+export fn char_to_lower(c: u8) -> u8 {
+    if is_upper(c) {
+        ret c + 32
+    }
+    ret c
+}
+
+export fn empty() -> Str {
+    s: Str
+    s.p = null
+    s.n = 0
+    ret s
+}
+
+export fn from_parts(p: ptr<u8>, n: i64) -> Str {
+    s: Str
+    if p == null || n <= 0 {
+        s.p = null
+        s.n = 0
+        ret s
+    }
+    s.p = p
+    s.n = n
+    ret s
+}
+
+export fn from_cstr(cstr: ptr<u8>) -> Str {
+    if cstr == null {
+        ret empty()
+    }
+    n: i64 = loom_strlen(cstr)
+    ret from_parts(cstr, n)
+}
+
+export fn clone(s: ptr<Str>) -> Str {
+    if s == null || s.p == null || s.n <= 0 {
+        ret empty()
+    }
+    buf: ptr<u8> = alloc(s.n + 1)
+    if buf == null {
+        ret empty()
+    }
+    mem.copy(buf, s.p, s.n)
+    buf[s.n] = 0
+    ret from_parts(buf, s.n)
+}
+
+export fn to_cstr(s: ptr<Str>) -> ptr<u8> {
+    if s == null || s.p == null || s.n <= 0 {
+        buf: ptr<u8> = alloc(1)
+        if buf != null {
+            buf[0] = 0
+        }
+        ret buf
+    }
+    buf: ptr<u8> = alloc(s.n + 1)
+    if buf == null {
+        ret null
+    }
+    mem.copy(buf, s.p, s.n)
+    buf[s.n] = 0
+    ret buf
+}
+
+export fn free_str(s: ptr<Str>) -> void {
+    if s != null && s.p != null {
+        free(s.p)
+        s.p = null
+        s.n = 0
+    }
+    ret
+}
+
+export fn len(s: ptr<Str>) -> i64 {
+    if s == null {
+        ret 0
+    }
+    ret s.n
+}
+
+export fn is_empty(s: ptr<Str>) -> bool {
+    ret s == null || s.n <= 0 || s.p == null
+}
+
+export fn at(s: ptr<Str>, idx: i64) -> u8 {
+    if s == null || s.p == null || idx < 0 || idx >= s.n {
+        ret 0
+    }
+    p: ptr<u8> = s.p
+    ret p[idx]
+}
+
+export fn eq(a: ptr<Str>, b: ptr<Str>) -> bool {
+    if a == b {
+        ret true
+    }
+    if a == null || b == null {
+        ret false
+    }
+    if a.n != b.n {
+        ret false
+    }
+    if a.n <= 0 {
+        ret true
+    }
+    ret mem.eq(a.p, b.p, a.n)
+}
+
+export fn eq_cstr(a: ptr<Str>, cstr: ptr<u8>) -> bool {
+    b: Str = from_cstr(cstr)
+    ret eq(a, &b)
+}
+
+export fn cmp(a: ptr<Str>, b: ptr<Str>) -> i64 {
+    if a == b {
+        ret 0
+    }
+    if a == null {
+        ret -1
+    }
+    if b == null {
+        ret 1
+    }
+    min_n: i64 = a.n
+    if b.n < min_n {
+        min_n = b.n
+    }
+    if min_n > 0 {
+        r: i64 = mem.cmp(a.p, b.p, min_n)
+        if r != 0 {
+            ret r
+        }
+    }
+    if a.n < b.n { ret -1 }
+    if a.n > b.n { ret 1 }
+    ret 0
+}
+
+export fn starts_with(s: ptr<Str>, prefix: ptr<Str>) -> bool {
+    if s == null || prefix == null {
+        ret false
+    }
+    if prefix.n <= 0 {
+        ret true
+    }
+    if s.n < prefix.n {
+        ret false
+    }
+    ret mem.eq(s.p, prefix.p, prefix.n)
+}
+
+export fn ends_with(s: ptr<Str>, suffix: ptr<Str>) -> bool {
+    if s == null || suffix == null {
+        ret false
+    }
+    if suffix.n <= 0 {
+        ret true
+    }
+    if s.n < suffix.n {
+        ret false
+    }
+    off: i64 = s.n - suffix.n
+    ret mem.eq(s.p + off, suffix.p, suffix.n)
+}
+
+export fn contains(s: ptr<Str>, needle: ptr<Str>) -> bool {
+    ret index_of(s, needle) >= 0
+}
+
+export fn index_of_char(s: ptr<Str>, ch: u8) -> i64 {
+    if s == null || s.p == null || s.n <= 0 {
+        ret -1
+    }
+    ret mem.find_byte(s.p, s.n, ch)
+}
+
+export fn last_index_of_char(s: ptr<Str>, ch: u8) -> i64 {
+    if s == null || s.p == null || s.n <= 0 {
+        ret -1
+    }
+    ret mem.find_last_byte(s.p, s.n, ch)
+}
+
+export fn index_of(s: ptr<Str>, needle: ptr<Str>) -> i64 {
+    if s == null || needle == null || needle.n <= 0 || s.n < needle.n {
+        ret -1
+    }
+    ret mem.find_bytes(s.p, s.n, needle.p, needle.n)
+}
+
+export fn last_index_of(s: ptr<Str>, needle: ptr<Str>) -> i64 {
+    if s == null || needle == null || needle.n <= 0 || s.n < needle.n {
+        ret -1
+    }
+    i: i64 = s.n - needle.n
+    np: ptr<u8> = needle.p
+    first: u8 = np[0]
+    p: ptr<u8> = s.p
+    while i >= 0 {
+        if p[i] == first {
+            if mem.eq(p + i, np, needle.n) {
+                ret i
+            }
+        }
+        i = i - 1
+    }
+    ret -1
+}
+
+export fn count(s: ptr<Str>, needle: ptr<Str>) -> i64 {
+    if s == null || needle == null || needle.n <= 0 || s.n < needle.n {
+        ret 0
+    }
+    total: i64 = 0
+    pos: i64 = 0
+    while pos <= s.n - needle.n {
+        sub: Str = from_parts(s.p + pos, s.n - pos)
+        found: i64 = index_of(&sub, needle)
+        if found < 0 {
+            ret total
+        }
+        total = total + 1
+        pos = pos + found + needle.n
+    }
+    ret total
+}
+
+export fn slice(s: ptr<Str>, start: i64, end: i64) -> Str {
+    if s == null || s.p == null || s.n <= 0 {
+        ret empty()
+    }
+    a: i64 = start
+    b: i64 = end
+    if a < 0 { a = 0 }
+    if b > s.n { b = s.n }
+    if a >= b {
+        ret empty()
+    }
+    ret from_parts(s.p + a, b - a)
+}
+
+export fn take(s: ptr<Str>, count_n: i64) -> Str {
+    ret slice(s, 0, count_n)
+}
+
+export fn drop(s: ptr<Str>, count_n: i64) -> Str {
+    if s == null {
+        ret empty()
+    }
+    ret slice(s, count_n, s.n)
+}
+
+export fn trim_left(s: ptr<Str>) -> Str {
+    if s == null || s.p == null || s.n <= 0 {
+        ret empty()
+    }
+    i: i64 = 0
+    p: ptr<u8> = s.p
+    while i < s.n && is_space(p[i]) {
+        i = i + 1
+    }
+    ret from_parts(p + i, s.n - i)
+}
+
+export fn trim_right(s: ptr<Str>) -> Str {
+    if s == null || s.p == null || s.n <= 0 {
+        ret empty()
+    }
+    end: i64 = s.n
+    p: ptr<u8> = s.p
+    while end > 0 && is_space(p[end - 1]) {
+        end = end - 1
+    }
+    ret from_parts(p, end)
+}
+
+export fn trim(s: ptr<Str>) -> Str {
+    left_trimmed: Str = trim_left(s)
+    ret trim_right(&left_trimmed)
+}
+
+export fn concat(a: ptr<Str>, b: ptr<Str>) -> Str {
+    an: i64 = len(a)
+    bn: i64 = len(b)
+    total: i64 = an + bn
+    if total <= 0 {
+        ret empty()
+    }
+    buf: ptr<u8> = alloc(total + 1)
+    if buf == null {
+        ret empty()
+    }
+    if an > 0 {
+        mem.copy(buf, a.p, an)
+    }
+    if bn > 0 {
+        mem.copy(buf + an, b.p, bn)
+    }
+    buf[total] = 0
+    ret from_parts(buf, total)
+}
+
+export fn repeat(s: ptr<Str>, times: i64) -> Str {
+    if s == null || s.p == null || s.n <= 0 || times <= 0 {
+        ret empty()
+    }
+    total: i64 = s.n * times
+    buf: ptr<u8> = alloc(total + 1)
+    if buf == null {
+        ret empty()
+    }
+    i: i64 = 0
+    while i < times {
+        mem.copy(buf + i * s.n, s.p, s.n)
+        i = i + 1
+    }
+    buf[total] = 0
+    ret from_parts(buf, total)
+}
+
+export fn to_upper(s: ptr<Str>) -> Str {
+    if is_empty(s) {
+        ret empty()
+    }
+    buf: ptr<u8> = alloc(s.n + 1)
+    if buf == null {
+        ret empty()
+    }
+    i: i64 = 0
+    p: ptr<u8> = s.p
+    while i < s.n {
+        buf[i] = char_to_upper(p[i])
+        i = i + 1
+    }
+    buf[s.n] = 0
+    ret from_parts(buf, s.n)
+}
+
+export fn to_lower(s: ptr<Str>) -> Str {
+    if is_empty(s) {
+        ret empty()
+    }
+    buf: ptr<u8> = alloc(s.n + 1)
+    if buf == null {
+        ret empty()
+    }
+    i: i64 = 0
+    p: ptr<u8> = s.p
+    while i < s.n {
+        buf[i] = char_to_lower(p[i])
+        i = i + 1
+    }
+    buf[s.n] = 0
+    ret from_parts(buf, s.n)
+}
+
+export fn replace(s: ptr<Str>, old_sub: ptr<Str>, new_sub: ptr<Str>) -> Str {
+    if is_empty(s) {
+        ret empty()
+    }
+    if is_empty(old_sub) {
+        ret clone(s)
+    }
+    hits: i64 = count(s, old_sub)
+    if hits == 0 {
+        ret clone(s)
+    }
+    new_len: i64 = len(new_sub)
+    total: i64 = s.n + hits * (new_len - old_sub.n)
+    if total <= 0 {
+        ret empty()
+    }
+    buf: ptr<u8> = alloc(total + 1)
+    if buf == null {
+        ret empty()
+    }
+
+    src_pos: i64 = 0
+    dst_pos: i64 = 0
+    while src_pos <= s.n - old_sub.n {
+        rem: Str = from_parts(s.p + src_pos, s.n - src_pos)
+        found: i64 = index_of(&rem, old_sub)
+        if found < 0 {
+            break
+        }
+        if found > 0 {
+            mem.copy(buf + dst_pos, s.p + src_pos, found)
+            dst_pos = dst_pos + found
+        }
+        if new_len > 0 {
+            mem.copy(buf + dst_pos, new_sub.p, new_len)
+            dst_pos = dst_pos + new_len
+        }
+        src_pos = src_pos + found + old_sub.n
+    }
+
+    tail: i64 = s.n - src_pos
+    if tail > 0 {
+        mem.copy(buf + dst_pos, s.p + src_pos, tail)
+        dst_pos = dst_pos + tail
+    }
+    buf[dst_pos] = 0
+    ret from_parts(buf, dst_pos)
+}
+
+// =========================================================================
+// Number parsing & formatting
+// =========================================================================
+
+export fn parse_i64(s: ptr<Str>, out_ok: ptr<i64>) -> i64 {
+    if out_ok != null {
+        *out_ok = 0
+    }
+    trimmed: Str = trim(s)
+    if is_empty(&trimmed) {
+        ret 0
+    }
+    p: ptr<u8> = trimmed.p
+    i: i64 = 0
+    neg: bool = false
+    if p[0] == 45 {
+        neg = true
+        i = 1
+    } else {
+        if p[0] == 43 {
+            i = 1
+        }
+    }
+    if i >= trimmed.n {
+        ret 0
+    }
+    acc: i64 = 0
+    while i < trimmed.n {
+        c: u8 = p[i]
+        if !is_digit(c) {
+            ret 0
+        }
+        acc = acc * 10 + ((c - 48) as i64)
+        i = i + 1
+    }
+    if out_ok != null {
+        *out_ok = 1
+    }
+    if neg {
+        ret 0 - acc
+    }
+    ret acc
+}
+
+export fn from_i64(x: i64) -> Str {
+    buf: ptr<u8> = alloc(32)
+    if buf == null {
+        ret empty()
+    }
+    if x == 0 {
+        buf[0] = 48
+        buf[1] = 0
+        ret from_parts(buf, 1)
+    }
+    v: i64 = x
+    neg: bool = false
+    if v < 0 {
+        neg = true
+        v = 0 - v
+    }
+    tmp: [32]u8
+    i: i64 = 31
+    while v > 0 {
+        d: i64 = v % 10
+        tmp[i] = (d as u8) + 48
+        i = i - 1
+        v = v / 10
+    }
+    if neg {
+        tmp[i] = 45
+        i = i - 1
+    }
+    start: i64 = i + 1
+    n: i64 = 32 - start
+    mem.copy(buf, &tmp[0] + start, n)
+    buf[n] = 0
+    ret from_parts(buf, n)
+}
+
+export fn from_u64(x: u64) -> Str {
+    buf: ptr<u8> = alloc(32)
+    if buf == null {
+        ret empty()
+    }
+    if x == 0 {
+        buf[0] = 48
+        buf[1] = 0
+        ret from_parts(buf, 1)
+    }
+    v: u64 = x
+    tmp: [32]u8
+    i: i64 = 31
+    while v > 0 {
+        d: u64 = v % 10
+        tmp[i] = (d as u8) + 48
+        i = i - 1
+        v = v / 10
+    }
+    start: i64 = i + 1
+    n: i64 = 32 - start
+    mem.copy(buf, &tmp[0] + start, n)
+    buf[n] = 0
+    ret from_parts(buf, n)
+}
