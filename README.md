@@ -2,17 +2,17 @@
 
 ![Loom-Logo](img/loomlogo.png)
 
-Компилируемый язык программирования с ассемблероподобным синтаксисом, статической типизацией и прямой компиляцией в машинный код x86-64.
+A compiled programming language with assembly-like syntax, static typing, and direct compilation to x86-64 machine code.
 
-Текущая версия: **1.26.11 - Release**(так же доступна на Linux x86_64)
+Current version: **1.26.11 - Release** (also available on Linux x86_64)
 
-## О языке
+## About
 
-LOOM задуман как язык, которого достаточно для собственного бутстрапа. Первая версия компилятора написана на Python 3.14.4, генерирует объектные файлы PE/COFF напрямую и линкуется через MinGW gcc. В версии **2.хх.хх** компилятор и линкер планируется переписать на самом LOOM.
+LOOM is designed as a language capable of bootstrapping itself. The first version of the compiler is written in Python 3.14.4, generates PE/COFF object files directly, and links via MinGW gcc. In version **2.xx.xx**, the compiler and linker are planned to be rewritten in LOOM itself.
 
-Синтаксис намеренно низкоуровневый — ассемблероподобный three-address code со структурированными блоками. Управление памятью ручное. Скрытых аллокаций, приведений типов и вызовов нет.
+The syntax is intentionally low-level — an assembly-like three-address code with structured blocks. Memory management is manual. There are no hidden allocations, type casts, or calls.
 
-## Пример
+## Example
 
 ```loom
 module main
@@ -50,15 +50,15 @@ fn main() -> i64 {
 }
 ```
 
-## Быстрый старт
+## Quick Start
 
-Требования:
+Requirements:
 
-- Windows 10 или 11, x86-64
-- MinGW-w64 gcc в `PATH`
-- Python 3.10+ (только если запускаешь компилятор из исходников)
+- Windows 10 or 11, x86-64
+- MinGW-w64 gcc in `PATH`
+- Python 3.10+ (only if running the compiler from source)
 
-Запуск компилятора из исходников:
+Running the compiler from source:
 
 ```text
 git clone https://github.com/pirwu/loom-programming-language
@@ -67,61 +67,61 @@ python -m loomc tests/arith.loom -o arith
 arith.exe
 ```
 
-Запуск собранного `loom.exe`:
+Running the prebuilt `loom.exe`:
 
 ```text
 loom tests/arith.loom -o arith
 arith.exe
 ```
 
-> При использовании собранного `loom.exe` файл `runtime.obj` должен лежать рядом с `loom.exe` (или в папке `runtime/` рядом с ним). Папка `std/` также должна находиться рядом с `loom.exe`.
+> When using the prebuilt `loom.exe`, the `runtime.obj` file must be placed next to `loom.exe` (or in a `runtime/` folder next to it). The `std/` folder must also be located next to `loom.exe`.
 
-## Что поддерживается
+## What's Supported
 
-Языковые конструкции:
+Language constructs:
 
-- Модули, `import`, `export`, многофайловая сборка с префиксацией символов
-- Функции, рекурсия, `extern fn`
-- Переменные, глобальные переменные (`let`)
-- Примитивные типы: `i8`..`i64`, `u8`..`u64`, `f32`..`f64`, `bool`
-- Числа с плавающей точкой (`f64`): арифметика, сравнения, передача в функции через XMM-регистры
-- Указатели `ptr<T>`, взятие адреса `&`, разыменование `*`
-- Структуры `struct` с C-совместимым layout
-- Перечисления `enum`
-- Константы `const`
-- Массивы `[N]T` на стеке, индексация `p[i]`
-- Динамическая память: `alloc`, `free`, `realloc`
-- Управляющие конструкции: `if`, `else`, `while`, `loop`, `break`, `continue`
-- Метки и `jmp`
-- Операторы: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `&& || !`
-- Приведение типов через `as`, `sizeof(T)`
+- Modules, `import`, `export`, multi-file builds with symbol prefixing
+- Functions, recursion, `extern fn`
+- Variables, global variables (`let`)
+- Primitive types: `i8`..`i64`, `u8`..`u64`, `f32`..`f64`, `bool`
+- Floating-point numbers (`f64`): arithmetic, comparisons, passing to functions via XMM registers
+- Pointers `ptr<T>`, address-of `&`, dereferencing `*`
+- Structures `struct` with C-compatible layout
+- Enumerations `enum`
+- Constants `const`
+- Stack arrays `[N]T`, indexing `p[i]`
+- Dynamic memory: `alloc`, `free`, `realloc`
+- Control flow: `if`, `else`, `while`, `loop`, `break`, `continue`
+- Labels and `jmp`
+- Operators: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `&& || !`
+- Type casting via `as`, `sizeof(T)`
 
-Стандартные функции:
+Standard functions:
 
-- Модуль `console`: `print`, `print_int`, `print_float`, `print_char`, `eprint`
+- `console` module: `print`, `print_int`, `print_float`, `print_char`, `eprint`
 - `alloc` / `free` / `realloc`
 - `strlen` / `strcmp` / `strncmp`
 
-## Что не поддерживается в 1.26.11
+## What's Not Supported in 1.26.11
 
 - Generics
-- Сборщик мусора
-- Замыкания и лямбды
-- Вывод типов
-- Перегрузка функций и операторов
-- Макросы
-- Обработка исключений
-- Асинхронность
-- Строки как встроенный тип (только `ptr<u8>` плюс длина)
-- Проверка границ массивов в рантайме
-- Метки циклов
-- Экспорт структур и `enum` между модулями
-- Приведение типов между `i64` и `f64` (планируется в 1.27)
-- `f32` (одинарная точность) — планируется в 1.27
+- Garbage collector
+- Closures and lambdas
+- Type inference
+- Function and operator overloading
+- Macros
+- Exception handling
+- Asynchrony
+- Strings as a built-in type (only `ptr<u8>` plus length)
+- Runtime array bounds checking
+- Loop labels
+- Exporting structs and `enum` across modules
+- Type casting between `i64` and `f64` (planned for 1.27)
+- `f32` (single precision) — planned for 1.27
 
-## Производительность
+## Performance
 
-Бенчмарк `fib(40)` — 331 миллион вызовов функций.
+`fib(40)` benchmark — 331 million function calls.
 
 ```text
 cpp        0.4734s   (0.99x)
@@ -131,13 +131,13 @@ nodejs     2.6305s   (5.50x)
 python    37.7501s   (78.95x)
 ```
 
-LOOM v1.26.11 использует **кеш регистров** и **отложенную запись** в стек, но пока не делает полноценного регистрового распределения и инлайнинга. 
-Результат — отставание от C в 1.05 раза и уверенный обгон Node.js на рекурсивной нагрузке.
+LOOM v1.26.11 uses a **register cache** and **deferred stack writes**, though it does not yet perform full register allocation or inlining. 
+The result is a 1.05x difference compared to C and confidently outperforming Node.js on recursive workloads.
 
-Компилятор не использует LLVM и ассемблер. PE/COFF объектные файлы генерируются вручную, финальная линковка выполняется через MinGW gcc, который подтягивает CRT.
+The compiler does not use LLVM or an assembler. PE/COFF object files are generated manually, and final linking is performed via MinGW gcc, which pulls in the CRT.
 
-## История версий
+## Version History
 
-- **1.26.10** — стабильная версия: целочисленная арифметика, указатели, структуры, `fib(40)` = 2.492 с.
-- **1.26.11 Pre-Release** — кеш регистров, отложенная запись, стандартная библиотека на LOOM, `fib(40)` = 1.895 с.
-- **1.26.11 Release** — поддержка `f64`, исправление кеша регистров, `fib(40)` = 0.4973 с.
+- **1.26.10** — stable release: integer arithmetic, pointers, structs, `fib(40)` = 2.492s.
+- **1.26.11 Pre-Release** — register cache, deferred writes, standard library in LOOM, `fib(40)` = 1.895s.
+- **1.26.11 Release** — `f64` support, register cache fixes, `fib(40)` = 0.4973s.
