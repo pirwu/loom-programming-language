@@ -1,0 +1,272 @@
+module main
+
+import console
+import io
+import mem
+import string
+import math
+
+fn assert_true(cond: bool, msg: ptr<u8>) -> void {
+    if !cond {
+        console.print("[FAIL] ")
+        console.println(msg)
+    }
+    ret
+}
+
+fn assert_eq_i64(actual: i64, expected: i64, msg: ptr<u8>) -> void {
+    if actual != expected {
+        console.print("[FAIL] ")
+        console.print(msg)
+        console.print(" | got: ")
+        console.print_int(actual)
+        console.print(", expected: ")
+        console.print_int(expected)
+        console.println("")
+    }
+    ret
+}
+
+fn assert_approx(actual: f64, expected: f64, eps: f64, msg: ptr<u8>) -> void {
+    if !math.approx_eq(actual, expected, eps) {
+        console.print("[FAIL] ")
+        console.println(msg)
+    }
+    ret
+}
+
+// =========================================================================
+// 1. IO TESTS
+// =========================================================================
+
+fn test_io() -> void {
+    console.println("--- 1. Testing io ---")
+
+    // stdfile & mem helpers
+    buf: ptr<u8> = alloc(16)
+    io.mem_zero(buf, 16)
+    io.mem_copy(buf, "Hello io!\n", 10)
+    out: StdFile = io.stdout()
+    assert_eq_i64(io.stdfile_write(out, buf, 10), 10, "io.stdfile_write")
+    free(buf)
+
+    // Writer
+    w: Writer
+    io.writer_new(&w)
+    io.writer_u8(&w, 0xAA)
+    off16: i64 = io.writer_len(&w)
+    io.writer_u16(&w, 0)
+    off32: i64 = io.writer_len(&w)
+    io.writer_u32(&w, 0)
+    io.writer_patch_u16(&w, off16, 0xBEEF)
+    io.writer_patch_u32(&w, off32, 0xDEADBEEF)
+    p: ptr<u8> = io.writer_bytes(&w)
+    assert_eq_i64(p[0] as i64, 0xAA, "io.writer_u8")
+    assert_eq_i64(p[1] as i64, 0xEF, "io.writer_patch_u16")
+    assert_eq_i64(p[6] as i64, 0xDE, "io.writer_patch_u32")
+    io.writer_free(&w)
+
+    // File I/O
+    path: ptr<u8> = "_loom_all_test.tmp"
+    fw: Writer
+    io.writer_init(&fw, 64)
+    io.writer_cstr(&fw, "Line1\nLine2")
+    assert_true(io.writer_save(&fw, path), "io.writer_save")
+    content: Str = io.read_file(path)
+    assert_eq_i64(content.n, 11, "io.read_file len")
+    if content.p != null { free(content.p) }
+    assert_true(io.delete_file(path), "io.delete_file")
+    io.writer_free(&fw)
+
+    // Reader
+    r: Reader = io.reader_new("abc\nxyz", 7, false)
+    l1: Str = io.reader_line_str(&r)
+    assert_eq_i64(l1.n, 3, "io.reader_line_str")
+    rest: Str = io.reader_rest(&r)
+    assert_eq_i64(rest.n, 3, "io.reader_rest")
+    assert_true(io.reader_eof(&r), "io.reader_eof")
+    io.reader_free(&r)
+
+    console.println("[OK] 1. io")
+    ret
+}
+
+// =========================================================================
+// 2. MEM TESTS
+// =========================================================================
+
+fn test_mem() -> void {
+    console.println("--- 2. Testing mem ---")
+
+    b: ptr<u8> = mem.alloc_zeroed(32)
+    assert_true(b != null, "mem.alloc_zeroed")
+    assert_eq_i64(b[0] as i64, 0, "mem zeroed[0]")
+    assert_eq_i64(b[31] as i64, 0, "mem zeroed[31]")
+
+    // copy & move (overlapping)
+    mem.copy(b, "abcdefgh", 8)
+    mem.move(b + 2, b, 6) // "ababcdef"
+    assert_true(mem.eq(b, "ababcdef", 8), "mem.move overlap")
+
+    // set & cmp
+    mem.set(b + 10, 88, 4) // 'X' = 88
+    assert_eq_i64(b[13] as i64, 88, "mem.set")
+    assert_true(mem.cmp("abc", "abd", 3) < 0, "mem.cmp < 0")
+    assert_true(mem.cmp("abd", "abc", 3) > 0, "mem.cmp > 0")
+    assert_eq_i64(mem.cmp("abc", "abc", 3) as i64, 0, "mem.cmp == 0")
+
+    // search & reverse
+    assert_eq_i64(mem.find_byte(b, 8, 99), 4, "mem.find_byte 'c'")
+    assert_eq_i64(mem.find_last_byte(b, 8, 97), 2, "mem.find_last_byte 'a'")
+    assert_eq_i64(mem.find_bytes(b, 8, "def", 3), 5, "mem.find_bytes 'def'")
+
+    cloned: ptr<u8> = mem.clone("12345", 5)
+    mem.reverse(cloned, 5)
+    assert_true(mem.eq(cloned, "54321", 5), "mem.reverse")
+    free(cloned)
+
+    // unaligned little-endian read/write
+    mem.write_u16(b, 16, 0x1234)
+    mem.write_u32(b, 18, 0x89ABCDEF)
+    mem.write_u64(b, 22, 0x0102030405060708)
+    assert_eq_i64(mem.read_u16(b, 16) as i64, 0x1234, "mem.read_u16")
+    assert_eq_i64(mem.read_u32(b, 18) as i64, 0x89ABCDEF, "mem.read_u32")
+    assert_eq_i64(mem.read_u64(b, 22) as i64, 0x0102030405060708, "mem.read_u64")
+
+    free(b)
+    console.println("[OK] 2. mem")
+    ret
+}
+
+// =========================================================================
+// 3. STRING TESTS
+// =========================================================================
+
+fn test_string() -> void {
+    console.println("--- 3. Testing string ---")
+
+    raw: Str = string.from_cstr("  Hello, LOOM World!  \n")
+    trimmed: Str = string.trim(&raw)
+    assert_eq_i64(trimmed.n, 18, "string.trim len")
+    assert_true(string.eq_cstr(&trimmed, "Hello, LOOM World!"), "string.trim eq")
+
+    pref: Str = string.from_cstr("Hello")
+    suff: Str = string.from_cstr("World!")
+    mid: Str = string.from_cstr("LOOM")
+    assert_true(string.starts_with(&trimmed, &pref), "string.starts_with")
+    assert_true(string.ends_with(&trimmed, &suff), "string.ends_with")
+    assert_true(string.contains(&trimmed, &mid), "string.contains")
+    assert_eq_i64(string.index_of(&trimmed, &mid), 7, "string.index_of")
+    assert_eq_i64(string.index_of_char(&trimmed, 111), 4, "string.index_of_char 'o'")
+    assert_eq_i64(string.last_index_of_char(&trimmed, 111), 13, "string.last_index_of_char 'o'")
+
+    // slice
+    sub: Str = string.slice(&trimmed, 7, 11)
+    assert_true(string.eq_cstr(&sub, "LOOM"), "string.slice")
+
+    // concat & repeat
+    a: Str = string.from_cstr("foo")
+    b: Str = string.from_cstr("bar")
+    joined: Str = string.concat(&a, &b)
+    assert_true(string.eq_cstr(&joined, "foobar"), "string.concat")
+    string.free_str(&joined)
+
+    rep: Str = string.repeat(&a, 3)
+    assert_true(string.eq_cstr(&rep, "foofoofoo"), "string.repeat")
+    assert_eq_i64(string.count(&rep, &a), 3, "string.count")
+    string.free_str(&rep)
+
+    // case & replace
+    up: Str = string.to_upper(&a)
+    assert_true(string.eq_cstr(&up, "FOO"), "string.to_upper")
+    low: Str = string.to_lower(&up)
+    assert_true(string.eq_cstr(&low, "foo"), "string.to_lower")
+    string.free_str(&up)
+    string.free_str(&low)
+
+    src_rep: Str = string.from_cstr("one two one two one")
+    old_s: Str = string.from_cstr("one")
+    new_s: Str = string.from_cstr("1")
+    replaced: Str = string.replace(&src_rep, &old_s, &new_s)
+    assert_true(string.eq_cstr(&replaced, "1 two 1 two 1"), "string.replace")
+    string.free_str(&replaced)
+
+    // parse_i64 & from_i64 & from_u64
+    num_str: Str = string.from_cstr("  -987654321  ")
+    ok: i64 = 0
+    parsed: i64 = string.parse_i64(&num_str, &ok)
+    assert_eq_i64(ok, 1, "string.parse_i64 ok")
+    assert_eq_i64(parsed, -987654321, "string.parse_i64 val")
+
+    bad_str: Str = string.from_cstr("123abc")
+    string.parse_i64(&bad_str, &ok)
+    assert_eq_i64(ok, 0, "string.parse_i64 invalid")
+
+    fmt_i: Str = string.from_i64(-42015)
+    assert_true(string.eq_cstr(&fmt_i, "-42015"), "string.from_i64")
+    string.free_str(&fmt_i)
+
+    fmt_u: Str = string.from_u64(1234567890)
+    assert_true(string.eq_cstr(&fmt_u, "1234567890"), "string.from_u64")
+    string.free_str(&fmt_u)
+
+    console.println("[OK] 3. string")
+    ret
+}
+
+// =========================================================================
+// 4. MATH TESTS
+// =========================================================================
+
+fn test_math() -> void {
+    console.println("--- 4. Testing math ---")
+
+    eps: f64 = 0.000001
+    assert_approx(math.pi(), 3.14159265, eps, "math.pi")
+    assert_approx(math.e(), 2.71828182, eps, "math.e")
+
+    // Trigonometry
+    assert_approx(math.sin(0.0), 0.0, eps, "math.sin(0)")
+    assert_approx(math.cos(0.0), 1.0, eps, "math.cos(0)")
+    assert_approx(math.sin(math.half_pi()), 1.0, eps, "math.sin(pi/2)")
+    assert_approx(math.atan2(1.0, 1.0), math.pi() / 4.0, eps, "math.atan2(1,1)")
+
+    // Powers, roots, logs
+    assert_approx(math.sqrt(144.0), 12.0, eps, "math.sqrt(144)")
+    assert_approx(math.cbrt(27.0), 3.0, eps, "math.cbrt(27)")
+    assert_approx(math.pow(2.0, 10.0), 1024.0, eps, "math.pow(2,10)")
+    assert_approx(math.log(math.e()), 1.0, eps, "math.log(e)")
+    assert_approx(math.log2(1024.0), 10.0, eps, "math.log2(1024)")
+    assert_approx(math.log10(1000.0), 3.0, eps, "math.log10(1000)")
+    assert_approx(math.hypot(3.0, 4.0), 5.0, eps, "math.hypot(3,4)")
+
+    // Rounding & clamping
+    assert_approx(math.floor(3.9), 3.0, eps, "math.floor")
+    assert_approx(math.ceil(3.1), 4.0, eps, "math.ceil")
+    assert_approx(math.round(3.6), 4.0, eps, "math.round")
+    assert_approx(math.fabs(-7.5), 7.5, eps, "math.fabs")
+    assert_approx(math.clamp_f64(15.0, 0.0, 10.0), 10.0, eps, "math.clamp_f64")
+    assert_approx(math.lerp(10.0, 20.0, 0.25), 12.5, eps, "math.lerp")
+
+    // Integer math
+    assert_eq_i64(math.abs_i64(-55), 55, "math.abs_i64")
+    assert_eq_i64(math.min_i64(10, -20), -20, "math.min_i64")
+    assert_eq_i64(math.max_i64(10, -20), 10, "math.max_i64")
+    assert_eq_i64(math.clamp_i64(-5, 0, 100), 0, "math.clamp_i64")
+    assert_eq_i64(math.pow_i64(3, 5), 243, "math.pow_i64")
+    assert_eq_i64(math.gcd(48, 18), 6, "math.gcd")
+    assert_eq_i64(math.lcm(12, 18), 36, "math.lcm")
+
+    console.println("[OK] 4. math")
+    ret
+}
+
+fn main() -> i64 {
+    console.println("=== START STDLIB FULL TEST (IO + MEM + STRING + MATH) ===")
+    test_io()
+    test_mem()
+    test_string()
+    test_math()
+    console.println("=== ALL STDLIB TESTS FINISHED ===")
+    ret 0
+}

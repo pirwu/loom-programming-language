@@ -1,0 +1,34 @@
+module main
+import console
+
+struct Writer {
+    p: ptr<u8>
+    n: i64
+    cap: i64
+}
+
+fn my_writer_byte(w: ptr<Writer>, c: u8) -> void {
+    console.print("Inside function!\n")
+    console.print("n before: ")
+    console.print_int(w.n)
+    console.print("\n")
+    
+    w.n = w.n + 1
+    
+    console.print("n after: ")
+    console.print_int(w.n)
+    console.print("\n")
+    ret
+}
+
+fn main() -> i64 {
+    w: Writer
+    w.p = alloc(256)
+    w.n = 0
+    w.cap = 256
+    
+    console.print("Before call\n")
+    my_writer_byte(&w, 65)
+    console.print("After call\n")
+    ret 0
+}
