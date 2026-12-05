@@ -135,7 +135,7 @@ Standard library (`std/`):
 ```text
 cpp        0.4734s   (0.99x)
 c          0.4782s   (1.00x)
-loom       0.4973s   (1.05x)
+loom       0.4169s   (0.87x)
 nodejs     2.6305s   (5.50x)
 python    37.7501s   (78.95x)
 ```
@@ -149,4 +149,4 @@ The compiler does not use LLVM or an assembler. PE/COFF object files are generat
 - **1.26.10** — stable release: integer arithmetic, pointers, structs, `fib(40)` = 2.492s.
 - **1.26.11 Pre-Release** — register cache, deferred writes, standard library in LOOM, `fib(40)` = 1.895s.
 - **1.26.11 Release** — `f64` support, register cache fixes, `fib(40)` = 0.4973s.
-- **1.26.12 Release** — Linear Scan register allocator with coalescing, `SRET` large struct returns, `f64` return via `XMM0`, cross-module type sharing, and full `io`, `mem`, `string`, `math` standard libraries, `fib(40)` = ...
+- **1.26.12 Release** — Linear Scan register allocator with coalescing, `SRET` large struct returns, `f64` return via `XMM0`, cross-module type sharing, and full `io`, `mem`, `string`, `math` standard libraries, `fib(40)` = 0.4169s
