@@ -1,0 +1,71 @@
+module wos
+
+extern fn _loom_sys_write(fd: i64, buf: ptr<u8>, count: i64) -> i64
+extern fn loom_strlen(s: ptr<u8>) -> i64
+extern fn io_remove(path: ptr<u8>) -> i32
+extern fn io_rename(old_path: ptr<u8>, new_path: ptr<u8>) -> i32
+
+extern fn _wos_file_size(path: ptr<u8>) -> i64
+extern fn _wos_read_file_buf(path: ptr<u8>) -> ptr<u8>
+extern fn _wos_write_file(path: ptr<u8>, data: ptr<u8>, n: i64) -> i32
+extern fn _wos_run(cmd: ptr<u8>) -> i32
+
+export fn write_stdout(buf: ptr<u8>, count: i64) -> void {
+    if buf == null || count <= 0 { ret }
+    _loom_sys_write(1, buf, count)
+    ret
+}
+
+export fn print(s: ptr<u8>) -> void {
+    if s == null { ret }
+    n: i64 = loom_strlen(s)
+    if n > 0 { _loom_sys_write(1, s, n) }
+    ret
+}
+
+export fn println(s: ptr<u8>) -> void {
+    print(s)
+    nl: u8 = 10
+    _loom_sys_write(1, &nl, 1)
+    ret
+}
+
+export fn eprintln(s: ptr<u8>) -> void {
+    if s != null {
+        n: i64 = loom_strlen(s)
+        if n > 0 { _loom_sys_write(2, s, n) }
+    }
+    nl: u8 = 10
+    _loom_sys_write(2, &nl, 1)
+    ret
+}
+
+export fn file_size(path: ptr<u8>) -> i64 {
+    ret _wos_file_size(path)
+}
+
+export fn read_file(path: ptr<u8>) -> ptr<u8> {
+    ret _wos_read_file_buf(path)
+}
+
+export fn write_file(path: ptr<u8>, data: ptr<u8>, n: i64) -> bool {
+    ret _wos_write_file(path, data, n) != 0
+}
+
+export fn file_exists(path: ptr<u8>) -> bool {
+    ret _wos_file_size(path) >= 0
+}
+
+export fn remove_file(path: ptr<u8>) -> bool {
+    if path == null { ret false }
+    ret io_remove(path) == 0
+}
+
+export fn rename_file(old_path: ptr<u8>, new_path: ptr<u8>) -> bool {
+    if old_path == null || new_path == null { ret false }
+    ret io_rename(old_path, new_path) == 0
+}
+
+export fn run(cmd: ptr<u8>) -> i32 {
+    ret _wos_run(cmd)
+}

@@ -1,0 +1,12 @@
+module args
+
+extern fn _wos_argc() -> i64
+extern fn _wos_argv(index: i64) -> ptr<u8>
+
+export fn count() -> i64 {
+    ret _wos_argc()
+}
+
+export fn get(index: i64) -> ptr<u8> {
+    ret _wos_argv(index)
+}
