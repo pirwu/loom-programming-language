@@ -1,0 +1,1046 @@
+module lower
+
+import console
+import ast
+import ir
+
+extern fn low_slice_eq(p1: ptr<u8>, l1: i64, p2: ptr<u8>, l2: i64) -> i64
+extern fn low_slice_eq_cstr(p1: ptr<u8>, l1: i64, cstr: ptr<u8>) -> i64
+extern fn low_prim_size(p: ptr<u8>, len: i64) -> i64
+extern fn low_align_up(val: i64, align: i64) -> i64
+
+const SYM_LOCAL: i64  = 1
+const SYM_GLOBAL: i64 = 2
+const SYM_CONST: i64  = 3
+const SYM_STRUCT: i64 = 4
+const SYM_FIELD: i64  = 5
+const SYM_FUNC: i64   = 6
+
+struct SymEntry {
+    kind: i64
+    name_p: ptr<u8>
+    name_len: i64
+    owner_p: ptr<u8>
+    owner_len: i64
+    type_node: i64
+    val: i64
+    extra: i64
+}
+
+export struct LowerCtx {
+    pool: ptr<ASTPool>
+    out: ptr<IRModule>
+    syms: ptr<SymEntry>
+    sym_count: i64
+    sym_cap: i64
+    local_start: i64
+    temp_counter: i64
+    label_counter: i64
+    cur_mod_p: ptr<u8>
+    cur_mod_len: i64
+    cur_func_idx: i64
+    loop_starts: [64]i64
+    loop_ends: [64]i64
+    loop_depth: i64
+    had_error: i64
+}
+
+export fn lower_init(ctx: ptr<LowerCtx>, pool: ptr<ASTPool>, out: ptr<IRModule>) {
+    ctx.pool = pool
+    ctx.out = out
+    ctx.sym_cap = 1024
+    ctx.sym_count = 0
+    ctx.syms = alloc(1024 * sizeof(SymEntry)) as ptr<SymEntry>
+    ctx.local_start = 0
+    ctx.temp_counter = 0
+    ctx.label_counter = 0
+    ctx.cur_mod_p = 0 as ptr<u8>
+    ctx.cur_mod_len = 0
+    ctx.cur_func_idx = -1
+    ctx.loop_depth = 0
+    ctx.had_error = 0
+}
+
+export fn lower_free(ctx: ptr<LowerCtx>) {
+    if (ctx.syms as i64) != 0 {
+        free(ctx.syms as ptr<u8>)
+    }
+}
+
+fn add_sym(ctx: ptr<LowerCtx>, kind: i64, np: ptr<u8>, nl: i64, op: ptr<u8>, ol: i64, tnode: i64, val: i64, extra: i64) -> i64 {
+    if ctx.sym_count >= ctx.sym_cap {
+        nc: i64 = ctx.sym_cap * 2
+        ctx.syms = realloc(ctx.syms as ptr<u8>, nc * sizeof(SymEntry)) as ptr<SymEntry>
+        ctx.sym_cap = nc
+    }
+    idx: i64 = ctx.sym_count
+    ctx.sym_count = ctx.sym_count + 1
+    sp: ptr<SymEntry> = ((ctx.syms as i64) + (idx * sizeof(SymEntry))) as ptr<SymEntry>
+    sp.kind = kind
+    sp.name_p = np
+    sp.name_len = nl
+    sp.owner_p = op
+    sp.owner_len = ol
+    sp.type_node = tnode
+    sp.val = val
+    sp.extra = extra
+    ret idx
+}
+
+fn sym_ptr(ctx: ptr<LowerCtx>, idx: i64) -> ptr<SymEntry> {
+    ret ((ctx.syms as i64) + (idx * sizeof(SymEntry))) as ptr<SymEntry>
+}
+
+fn find_sym(ctx: ptr<LowerCtx>, kind: i64, np: ptr<u8>, nl: i64, start_idx: i64) -> i64 {
+    i: i64 = ctx.sym_count - 1
+    while i >= start_idx {
+        sp: ptr<SymEntry> = sym_ptr(ctx, i)
+        if sp.kind == kind && low_slice_eq(sp.name_p, sp.name_len, np, nl) == 1 {
+            ret i
+        }
+        i = i - 1
+    }
+    ret -1
+}
+
+fn find_field_sym(ctx: ptr<LowerCtx>, struct_p: ptr<u8>, struct_l: i64, fld_p: ptr<u8>, fld_l: i64) -> i64 {
+    i: i64 = 0
+    while i < ctx.local_start {
+        sp: ptr<SymEntry> = sym_ptr(ctx, i)
+        if sp.kind == SYM_FIELD {
+            if low_slice_eq(sp.owner_p, sp.owner_len, struct_p, struct_l) == 1 {
+                if low_slice_eq(sp.name_p, sp.name_len, fld_p, fld_l) == 1 {
+                    ret i
+                }
+            }
+        }
+        i = i + 1
+    }
+    ret -1
+}
+
+fn type_size(ctx: ptr<LowerCtx>, tnode: i64) -> i64 {
+    if tnode < 0 { ret 0 }
+    tp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, tnode)
+    if low_slice_eq_cstr(tp.str_p, tp.str_len, "ptr") == 1 {
+        ret 8
+    }
+    if low_slice_eq_cstr(tp.str_p, tp.str_len, "array") == 1 {
+        inner_sz: i64 = type_size(ctx, tp.a)
+        ret inner_sz * tp.val_i64
+    }
+    psz: i64 = low_prim_size(tp.str_p, tp.str_len)
+    if psz >= 0 {
+        ret psz
+    }
+    sidx: i64 = find_sym(ctx, SYM_STRUCT, tp.str_p, tp.str_len, 0)
+    if sidx >= 0 {
+        sp: ptr<SymEntry> = sym_ptr(ctx, sidx)
+        ret sp.val
+    }
+    ret 8
+}
+
+fn type_align(ctx: ptr<LowerCtx>, tnode: i64) -> i64 {
+    if tnode < 0 { ret 1 }
+    tp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, tnode)
+    if low_slice_eq_cstr(tp.str_p, tp.str_len, "ptr") == 1 {
+        ret 8
+    }
+    if low_slice_eq_cstr(tp.str_p, tp.str_len, "array") == 1 {
+        ret type_align(ctx, tp.a)
+    }
+    sz: i64 = type_size(ctx, tnode)
+    if sz >= 8 { ret 8 }
+    if sz >= 4 { ret 4 }
+    if sz >= 2 { ret 2 }
+    ret 1
+}
+
+fn new_temp_into(ctx: ptr<LowerCtx>, out: ptr<IRVal>) {
+    out.kind = 5
+    out.num = ctx.temp_counter
+    out.str_p = 0 as ptr<u8>
+    out.str_len = 0
+    ctx.temp_counter = ctx.temp_counter + 1
+}
+
+fn new_label_id(ctx: ptr<LowerCtx>) -> i64 {
+    id: i64 = ctx.label_counter
+    ctx.label_counter = ctx.label_counter + 1
+    ret id
+}
+
+fn emit_label(ctx: ptr<LowerCtx>, lbl_id: i64) {
+    idx: i64 = ir.ir_emit(ctx.out, IR_LABEL)
+    ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, idx)
+    ip.sub_op = lbl_id
+}
+
+fn emit_jmp(ctx: ptr<LowerCtx>, op: i64, cond: ptr<IRVal>, lbl_id: i64) {
+    idx: i64 = ir.ir_emit(ctx.out, op)
+    ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, idx)
+    ip.sub_op = lbl_id
+    ir.ir_set_a(ip, cond)
+}
+
+fn emit_mov(ctx: ptr<LowerCtx>, dst: ptr<IRVal>, src: ptr<IRVal>) {
+    idx: i64 = ir.ir_emit(ctx.out, IR_MOV)
+    ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, idx)
+    ir.ir_set_dst(ip, dst)
+    ir.ir_set_a(ip, src)
+}
+
+fn emit_memcpy_ir(ctx: ptr<LowerCtx>, dst_addr: ptr<IRVal>, src_addr: ptr<IRVal>, size: i64) {
+    off: i64 = 0
+    while off + 8 <= size {
+        sp: IRVal
+        new_temp_into(ctx, &sp)
+        dp: IRVal
+        new_temp_into(ctx, &dp)
+        val: IRVal
+        new_temp_into(ctx, &val)
+
+        i1: i64 = ir.ir_emit(ctx.out, IR_LEA_FIELD)
+        p1: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i1)
+        ir.ir_set_dst(p1, &sp)
+        ir.ir_set_a(p1, src_addr)
+        p1.sub_op = off
+
+        i2: i64 = ir.ir_emit(ctx.out, IR_LOAD)
+        p2: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i2)
+        ir.ir_set_dst(p2, &val)
+        ir.ir_set_a(p2, &sp)
+        p2.size = 8
+
+        i3: i64 = ir.ir_emit(ctx.out, IR_LEA_FIELD)
+        p3: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i3)
+        ir.ir_set_dst(p3, &dp)
+        ir.ir_set_a(p3, dst_addr)
+        p3.sub_op = off
+
+        i4: i64 = ir.ir_emit(ctx.out, IR_STORE)
+        p4: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i4)
+        ir.ir_set_a(p4, &dp)
+        ir.ir_set_b(p4, &val)
+        p4.size = 8
+
+        off = off + 8
+    }
+    while off < size {
+        sp: IRVal
+        new_temp_into(ctx, &sp)
+        dp: IRVal
+        new_temp_into(ctx, &dp)
+        val: IRVal
+        new_temp_into(ctx, &val)
+
+        i1: i64 = ir.ir_emit(ctx.out, IR_LEA_FIELD)
+        p1: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i1)
+        ir.ir_set_dst(p1, &sp)
+        ir.ir_set_a(p1, src_addr)
+        p1.sub_op = off
+
+        i2: i64 = ir.ir_emit(ctx.out, IR_LOAD)
+        p2: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i2)
+        ir.ir_set_dst(p2, &val)
+        ir.ir_set_a(p2, &sp)
+        p2.size = 1
+
+        i3: i64 = ir.ir_emit(ctx.out, IR_LEA_FIELD)
+        p3: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i3)
+        ir.ir_set_dst(p3, &dp)
+        ir.ir_set_a(p3, dst_addr)
+        p3.sub_op = off
+
+        i4: i64 = ir.ir_emit(ctx.out, IR_STORE)
+        p4: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i4)
+        ir.ir_set_a(p4, &dp)
+        ir.ir_set_b(p4, &val)
+        p4.size = 1
+
+        off = off + 1
+    }
+}
+
+fn infer_ptr_elem_size(ctx: ptr<LowerCtx>, expr_node: i64) -> i64 {
+    if expr_node < 0 { ret 8 }
+    ep: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, expr_node)
+    if ep.kind == NODE_CAST && ep.b >= 0 {
+        tp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, ep.b)
+        if low_slice_eq_cstr(tp.str_p, tp.str_len, "ptr") == 1 && tp.a >= 0 {
+            ret type_size(ctx, tp.a)
+        }
+    }
+    if ep.kind == NODE_IDENT {
+        sidx: i64 = find_sym(ctx, SYM_LOCAL, ep.str_p, ep.str_len, ctx.local_start)
+        if sidx < 0 {
+            sidx = find_sym(ctx, SYM_GLOBAL, ep.str_p, ep.str_len, 0)
+        }
+        if sidx >= 0 {
+            sp: ptr<SymEntry> = sym_ptr(ctx, sidx)
+            if sp.type_node >= 0 {
+                tp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, sp.type_node)
+                if low_slice_eq_cstr(tp.str_p, tp.str_len, "ptr") == 1 && tp.a >= 0 {
+                    ret type_size(ctx, tp.a)
+                }
+            }
+        }
+    }
+    ret 8
+}
+
+fn lower_lvalue_addr(ctx: ptr<LowerCtx>, node_idx: i64, out_addr: ptr<IRVal>, out_elem_sz: ptr<i64>) -> i64 {
+    np: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, node_idx)
+    if np.kind == NODE_CAST {
+        ret lower_lvalue_addr(ctx, np.a, out_addr, out_elem_sz)
+    }
+    if np.kind == NODE_IDENT {
+        sidx: i64 = find_sym(ctx, SYM_LOCAL, np.str_p, np.str_len, ctx.local_start)
+        if sidx >= 0 {
+            sp: ptr<SymEntry> = sym_ptr(ctx, sidx)
+            *out_elem_sz = type_size(ctx, sp.type_node)
+            v_var: IRVal
+            v_var.kind = 4
+            v_var.num = 0
+            v_var.str_p = np.str_p
+            v_var.str_len = np.str_len
+            new_temp_into(ctx, out_addr)
+            ai: i64 = ir.ir_emit(ctx.out, IR_ADDR_OF)
+            ap: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ai)
+            ir.ir_set_dst(ap, out_addr)
+            ir.ir_set_a(ap, &v_var)
+            ret sp.type_node
+        }
+        gidx: i64 = find_sym(ctx, SYM_GLOBAL, np.str_p, np.str_len, 0)
+        if gidx >= 0 {
+            sp: ptr<SymEntry> = sym_ptr(ctx, gidx)
+            *out_elem_sz = type_size(ctx, sp.type_node)
+            v_glob: IRVal
+            v_glob.kind = 6
+            v_glob.num = 0
+            v_glob.str_p = np.str_p
+            v_glob.str_len = np.str_len
+            new_temp_into(ctx, out_addr)
+            ai: i64 = ir.ir_emit(ctx.out, IR_ADDR_OF)
+            ap: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ai)
+            ir.ir_set_dst(ap, out_addr)
+            ir.ir_set_a(ap, &v_glob)
+            ret sp.type_node
+        }
+        ret -1
+    }
+    if np.kind == NODE_UNOP && np.val_i64 == 47 {
+        *out_elem_sz = infer_ptr_elem_size(ctx, np.a)
+        lower_expr_into(ctx, np.a, out_addr)
+        ep: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, np.a)
+        if ep.kind == NODE_IDENT {
+            sidx: i64 = find_sym(ctx, SYM_LOCAL, ep.str_p, ep.str_len, ctx.local_start)
+            if sidx >= 0 {
+                sp: ptr<SymEntry> = sym_ptr(ctx, sidx)
+                tp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, sp.type_node)
+                if low_slice_eq_cstr(tp.str_p, tp.str_len, "ptr") == 1 { ret tp.a }
+            }
+        }
+        ret -1
+    } if np.kind == NODE_MEMBER_ACCESS {
+        base_addr: IRVal
+        dummy_sz: i64 = 8
+        base_tnode: i64 = lower_lvalue_addr(ctx, np.a, &base_addr, &dummy_sz)
+        if base_tnode >= 0 {
+            btp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, base_tnode)
+            if low_slice_eq_cstr(btp.str_p, btp.str_len, "ptr") == 1 && btp.a >= 0 {
+                loaded_ptr: IRVal
+                new_temp_into(ctx, &loaded_ptr)
+                ldi: i64 = ir.ir_emit(ctx.out, IR_LOAD)
+                ldp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ldi)
+                ir.ir_set_dst(ldp, &loaded_ptr)
+                ir.ir_set_a(ldp, &base_addr)
+                ldp.size = 8
+                ir.ir_copy_val(&base_addr, &loaded_ptr)
+                base_tnode = btp.a
+                btp = ast.ast_node_ptr(ctx.pool, base_tnode)
+            }
+            fidx: i64 = find_field_sym(ctx, btp.str_p, btp.str_len, np.str_p, np.str_len)
+            if fidx >= 0 {
+                fsp: ptr<SymEntry> = sym_ptr(ctx, fidx)
+                *out_elem_sz = type_size(ctx, fsp.type_node)
+                new_temp_into(ctx, out_addr)
+                fi: i64 = ir.ir_emit(ctx.out, IR_LEA_FIELD)
+                fp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, fi)
+                ir.ir_set_dst(fp, out_addr)
+                ir.ir_set_a(fp, &base_addr)
+                fp.sub_op = fsp.val
+                ret fsp.type_node
+            }
+        }
+        ir.ir_copy_val(out_addr, &base_addr)
+        ret -1
+    }
+    if np.kind == NODE_INDEX {
+        base_addr: IRVal
+        dummy_sz: i64 = 8
+        base_tnode: i64 = lower_lvalue_addr(ctx, np.a, &base_addr, &dummy_sz)
+        idx_v: IRVal
+        lower_expr_into(ctx, np.b, &idx_v)
+        elem_tnode: i64 = -1
+        elem_sz: i64 = 8
+        if base_tnode >= 0 {
+            btp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, base_tnode)
+            if low_slice_eq_cstr(btp.str_p, btp.str_len, "ptr") == 1 && btp.a >= 0 {
+                loaded_ptr: IRVal
+                new_temp_into(ctx, &loaded_ptr)
+                ldi: i64 = ir.ir_emit(ctx.out, IR_LOAD)
+                ldp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ldi)
+                ir.ir_set_dst(ldp, &loaded_ptr)
+                ir.ir_set_a(ldp, &base_addr)
+                ldp.size = 8
+                ir.ir_copy_val(&base_addr, &loaded_ptr)
+                elem_tnode = btp.a
+                elem_sz = type_size(ctx, elem_tnode)
+            } else {
+                if low_slice_eq_cstr(btp.str_p, btp.str_len, "array") == 1 && btp.a >= 0 {
+                    elem_tnode = btp.a
+                    elem_sz = type_size(ctx, elem_tnode)
+                }
+            }
+        }
+        *out_elem_sz = elem_sz
+        new_temp_into(ctx, out_addr)
+        xi: i64 = ir.ir_emit(ctx.out, IR_LEA_INDEX)
+        xp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, xi)
+        ir.ir_set_dst(xp, out_addr)
+        ir.ir_set_a(xp, &base_addr)
+        ir.ir_set_b(xp, &idx_v)
+        xp.size = elem_sz
+        ret elem_tnode
+    }
+    ret -1
+}
+
+fn lower_expr_into(ctx: ptr<LowerCtx>, node_idx: i64, out_v: ptr<IRVal>) {
+    if node_idx < 0 {
+        out_v.kind = VAL_CONST
+        out_v.num = 0
+        out_v.str_p = 0 as ptr<u8>
+        out_v.str_len = 0
+        ret
+    }
+    np: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, node_idx)
+    if np.kind == NODE_INT_LIT || np.kind == NODE_CHAR_LIT || np.kind == NODE_BOOL_LIT || np.kind == NODE_NULL_LIT {
+        out_v.kind = VAL_CONST
+        out_v.num = np.val_i64
+        out_v.str_p = 0 as ptr<u8>
+        out_v.str_len = 0
+        ret
+    }
+    if np.kind == NODE_FLOAT_LIT {
+        out_v.kind = VAL_FLOAT
+        out_v.num = np.val_i64
+        out_v.str_p = np.str_p
+        out_v.str_len = np.str_len
+        ret
+    }
+    if np.kind == NODE_STRING_LIT {
+		sid: i64 = ir.ir_intern_str(ctx.out, np.str_p, np.str_len)
+        out_v.kind = VAL_STR
+        out_v.num = sid
+        out_v.str_p = np.str_p
+        out_v.str_len = np.str_len
+        ret
+    }
+    if np.kind == NODE_IDENT {
+        lidx: i64 = find_sym(ctx, SYM_LOCAL, np.str_p, np.str_len, ctx.local_start)
+        if lidx >= 0 {
+            out_v.kind = VAL_VAR
+            out_v.num = 0
+            out_v.str_p = np.str_p
+            out_v.str_len = np.str_len
+            ret
+        }
+        cidx: i64 = find_sym(ctx, SYM_CONST, np.str_p, np.str_len, 0)
+        if cidx >= 0 {
+            csp: ptr<SymEntry> = sym_ptr(ctx, cidx)
+            out_v.kind = VAL_CONST
+            out_v.num = csp.val
+            out_v.str_p = 0 as ptr<u8>
+            out_v.str_len = 0
+            ret
+        }
+        out_v.kind = VAL_GLOBAL
+        out_v.num = 0
+        out_v.str_p = np.str_p
+        out_v.str_len = np.str_len
+        ret
+    }
+    if np.kind == NODE_CAST {
+        lower_expr_into(ctx, np.a, out_v)
+        ret
+    }
+    if np.kind == NODE_SIZEOF {
+        sz: i64 = type_size(ctx, np.a)
+        out_v.kind = VAL_CONST
+        out_v.num = sz
+        out_v.str_p = 0 as ptr<u8>
+        out_v.str_len = 0
+        ret
+    }
+    if np.kind == NODE_UNOP {
+        if np.val_i64 == 50 {
+            esz: i64 = 8
+            lower_lvalue_addr(ctx, np.a, out_v, &esz)
+            ret
+        }
+        if np.val_i64 == 47 {
+            esz: i64 = infer_ptr_elem_size(ctx, np.a)
+            addr: IRVal
+            lower_expr_into(ctx, np.a, &addr)
+            res: IRVal
+            new_temp_into(ctx, &res)
+            ldi: i64 = ir.ir_emit(ctx.out, IR_LOAD)
+            ldp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ldi)
+            ir.ir_set_dst(ldp, &res)
+            ir.ir_set_a(ldp, &addr)
+            ldp.size = esz
+            ir.ir_copy_val(out_v, &res)
+            ret
+        }
+        opv: IRVal
+        lower_expr_into(ctx, np.a, &opv)
+        res: IRVal
+        new_temp_into(ctx, &res)
+        ui: i64 = ir.ir_emit(ctx.out, IR_UNOP)
+        up: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ui)
+        up.sub_op = np.val_i64
+        ir.ir_set_dst(up, &res)
+        ir.ir_set_a(up, &opv)
+        ir.ir_copy_val(out_v, &res)
+        ret
+    }
+    if np.kind == NODE_BINOP {
+        if np.val_i64 == 56 {
+            res: IRVal
+            new_temp_into(ctx, &res)
+            lbl_false: i64 = new_label_id(ctx)
+            lbl_end: i64 = new_label_id(ctx)
+            lv: IRVal
+            lower_expr_into(ctx, np.a, &lv)
+            emit_jmp(ctx, IR_JMP_IF_ZERO, &lv, lbl_false)
+            rv: IRVal
+            lower_expr_into(ctx, np.b, &rv)
+            emit_jmp(ctx, IR_JMP_IF_ZERO, &rv, lbl_false)
+            c1: IRVal
+            c1.kind = VAL_CONST
+            c1.num = 1
+            c1.str_p = 0 as ptr<u8>
+            c1.str_len = 0
+            emit_mov(ctx, &res, &c1)
+            j1: i64 = ir.ir_emit(ctx.out, IR_JMP)
+            jp1: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, j1)
+            jp1.sub_op = lbl_end
+            emit_label(ctx, lbl_false)
+            c0: IRVal
+            c0.kind = VAL_CONST
+            c0.num = 0
+            c0.str_p = 0 as ptr<u8>
+            c0.str_len = 0
+            emit_mov(ctx, &res, &c0)
+            emit_label(ctx, lbl_end)
+            ir.ir_copy_val(out_v, &res)
+            ret
+        }
+        if np.val_i64 == 57 {
+            res: IRVal
+            new_temp_into(ctx, &res)
+            lbl_true: i64 = new_label_id(ctx)
+            lbl_end: i64 = new_label_id(ctx)
+            lv: IRVal
+            lower_expr_into(ctx, np.a, &lv)
+            emit_jmp(ctx, IR_JMP_IF, &lv, lbl_true)
+            rv: IRVal
+            lower_expr_into(ctx, np.b, &rv)
+            emit_jmp(ctx, IR_JMP_IF, &rv, lbl_true)
+            c0: IRVal
+            c0.kind = VAL_CONST
+            c0.num = 0
+            c0.str_p = 0 as ptr<u8>
+            c0.str_len = 0
+            emit_mov(ctx, &res, &c0)
+            j1: i64 = ir.ir_emit(ctx.out, IR_JMP)
+            jp1: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, j1)
+            jp1.sub_op = lbl_end
+            emit_label(ctx, lbl_true)
+            c1: IRVal
+            c1.kind = VAL_CONST
+            c1.num = 1
+            c1.str_p = 0 as ptr<u8>
+            c1.str_len = 0
+            emit_mov(ctx, &res, &c1)
+            emit_label(ctx, lbl_end)
+            ir.ir_copy_val(out_v, &res)
+            ret
+        }
+        lv: IRVal
+        rv: IRVal
+        lower_expr_into(ctx, np.a, &lv)
+        lower_expr_into(ctx, np.b, &rv)
+        res: IRVal
+        new_temp_into(ctx, &res)
+        op_code: i64 = IR_BINOP
+        if np.val_i64 >= 60 && np.val_i64 <= 65 {
+            op_code = IR_CMP
+        }
+        bi: i64 = ir.ir_emit(ctx.out, op_code)
+        bp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, bi)
+        bp.sub_op = np.val_i64
+        ir.ir_set_dst(bp, &res)
+        ir.ir_set_a(bp, &lv)
+        ir.ir_set_b(bp, &rv)
+        ir.ir_copy_val(out_v, &res)
+        ret
+    }
+	
+	    if np.kind == NODE_MEMBER_ACCESS || np.kind == NODE_INDEX {
+        el_addr: IRVal
+        esz: i64 = 8
+        lower_lvalue_addr(ctx, node_idx, &el_addr, &esz)
+        res: IRVal
+        new_temp_into(ctx, &res)
+        ldi: i64 = ir.ir_emit(ctx.out, IR_LOAD)
+        ldp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ldi)
+        ir.ir_set_dst(ldp, &res)
+        ir.ir_set_a(ldp, &el_addr)
+        ldp.size = esz
+        ir.ir_copy_val(out_v, &res)
+        ret
+    }
+    if np.kind == NODE_CALL {
+        callee_p: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, np.a)
+        if callee_p.kind == NODE_IDENT {
+            if low_slice_eq_cstr(callee_p.str_p, callee_p.str_len, "alloc") == 1 {
+                a0: i64 = ast.ast_get_child(ctx.pool, np.b)
+                sz_v: IRVal
+                lower_expr_into(ctx, a0, &sz_v)
+                dst: IRVal
+                new_temp_into(ctx, &dst)
+                ii: i64 = ir.ir_emit(ctx.out, IR_ALLOC)
+                ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ii)
+                ir.ir_set_dst(ip, &dst)
+                ir.ir_set_a(ip, &sz_v)
+                ir.ir_copy_val(out_v, &dst)
+                ret
+            }
+            if low_slice_eq_cstr(callee_p.str_p, callee_p.str_len, "free") == 1 {
+                a0: i64 = ast.ast_get_child(ctx.pool, np.b)
+                pv: IRVal
+                lower_expr_into(ctx, a0, &pv)
+                ii: i64 = ir.ir_emit(ctx.out, IR_FREE)
+                ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ii)
+                ir.ir_set_a(ip, &pv)
+                out_v.kind = 1
+                out_v.num = 0
+                ret
+            }
+        }
+        arg_vals: ptr<IRVal> = alloc(64 * sizeof(IRVal)) as ptr<IRVal>
+        k: i64 = 0
+        while k < np.c && k < 64 {
+            ch_idx: i64 = ast.ast_get_child(ctx.pool, np.b + k)
+            slot_p: ptr<IRVal> = ((arg_vals as i64) + (k * sizeof(IRVal))) as ptr<IRVal>
+            lower_expr_into(ctx, ch_idx, slot_p)
+            k = k + 1
+        }
+        astart: i64 = ctx.out.arg_count
+        k = 0
+        while k < np.c && k < 64 {
+            slot_p: ptr<IRVal> = ((arg_vals as i64) + (k * sizeof(IRVal))) as ptr<IRVal>
+            ir.ir_push_arg(ctx.out, slot_p)
+            k = k + 1
+        }
+        free(arg_vals as ptr<u8>)
+        dst: IRVal
+        new_temp_into(ctx, &dst)
+        ci: i64 = ir.ir_emit(ctx.out, IR_CALL)
+        cp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ci)
+        ir.ir_set_dst(cp, &dst)
+        cp.args_start = astart
+        cp.args_count = np.c
+        if callee_p.kind == NODE_IDENT {
+            cp.target_p = callee_p.str_p
+            cp.target_len = callee_p.str_len
+            mod_v: IRVal
+            mod_v.kind = 4
+            mod_v.num = 0
+            mod_v.str_p = ctx.cur_mod_p
+            mod_v.str_len = ctx.cur_mod_len
+            ir.ir_set_a(cp, &mod_v)
+        } else {
+            if callee_p.kind == NODE_MEMBER_ACCESS {
+                mod_n: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, callee_p.a)
+                cp.target_p = callee_p.str_p
+                cp.target_len = callee_p.str_len
+                mod_v: IRVal
+                mod_v.kind = 4
+                mod_v.num = 0
+                mod_v.str_p = mod_n.str_p
+                mod_v.str_len = mod_n.str_len
+                ir.ir_set_a(cp, &mod_v)
+            }
+        }
+        ir.ir_copy_val(out_v, &dst)
+        ret
+    }
+}
+
+fn lower_store(ctx: ptr<LowerCtx>, target_idx: i64, val: ptr<IRVal>) {
+    tp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, target_idx)
+    if tp.kind == NODE_IDENT || tp.kind == NODE_VAR_DECL {
+        lidx: i64 = find_sym(ctx, SYM_LOCAL, tp.str_p, tp.str_len, ctx.local_start)
+        if lidx >= 0 {
+            sp: ptr<SymEntry> = sym_ptr(ctx, lidx)
+            sz: i64 = type_size(ctx, sp.type_node)
+            if sz > 8 && (val.kind == 4 || val.kind == 5) {
+                da: IRVal
+                new_temp_into(ctx, &da)
+                dv: IRVal
+                dv.kind = 4
+                dv.num = 0
+                dv.str_p = tp.str_p
+                dv.str_len = tp.str_len
+                i1: i64 = ir.ir_emit(ctx.out, IR_ADDR_OF)
+                p1: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i1)
+                ir.ir_set_dst(p1, &da)
+                ir.ir_set_a(p1, &dv)
+
+                if val.kind == 4 {
+                    sa: IRVal
+                    new_temp_into(ctx, &sa)
+                    i2: i64 = ir.ir_emit(ctx.out, IR_ADDR_OF)
+                    p2: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, i2)
+                    ir.ir_set_dst(p2, &sa)
+                    ir.ir_set_a(p2, val)
+                    emit_memcpy_ir(ctx, &da, &sa, sz)
+                } else {
+                    emit_memcpy_ir(ctx, &da, val, sz)
+                }
+                ret
+            }
+            dv: IRVal
+            dv.kind = 4
+            dv.num = 0
+            dv.str_p = tp.str_p
+            dv.str_len = tp.str_len
+            emit_mov(ctx, &dv, val)
+            ret
+        }
+        gv: IRVal
+        gv.kind = 6
+        gv.num = 0
+        gv.str_p = tp.str_p
+        gv.str_len = tp.str_len
+        emit_mov(ctx, &gv, val)
+        ret
+    }
+    if tp.kind == NODE_UNOP && tp.val_i64 == 47 {
+        esz: i64 = infer_ptr_elem_size(ctx, tp.a)
+        addr: IRVal
+        lower_expr_into(ctx, tp.a, &addr)
+        ii: i64 = ir.ir_emit(ctx.out, IR_STORE)
+        ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ii)
+        ir.ir_set_a(ip, &addr)
+        ir.ir_set_b(ip, val)
+        ip.size = esz
+        ret
+    }
+    if tp.kind == NODE_INDEX || tp.kind == NODE_MEMBER_ACCESS {
+        el_addr: IRVal
+        esz: i64 = 8
+        lower_lvalue_addr(ctx, target_idx, &el_addr, &esz)
+        si: i64 = ir.ir_emit(ctx.out, IR_STORE)
+        sp_i: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, si)
+        ir.ir_set_a(sp_i, &el_addr)
+        ir.ir_set_b(sp_i, val)
+        sp_i.size = esz
+        ret
+    }
+}
+
+fn lower_block(ctx: ptr<LowerCtx>, blk_idx: i64) {
+    if blk_idx < 0 { ret }
+    bp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, blk_idx)
+    i: i64 = 0
+    while i < bp.b {
+        st_idx: i64 = ast.ast_get_child(ctx.pool, bp.a + i)
+        lower_stmt(ctx, st_idx)
+        i = i + 1
+    }
+}
+
+fn lower_stmt(ctx: ptr<LowerCtx>, stmt_idx: i64) {
+    if stmt_idx < 0 { ret }
+    sp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, stmt_idx)
+    if sp.kind == NODE_VAR_DECL {
+        sz: i64 = type_size(ctx, sp.a)
+        add_sym(ctx, SYM_LOCAL, sp.str_p, sp.str_len, 0 as ptr<u8>, 0, sp.a, sz, 0)
+        ir.ir_add_var(ctx.out, sp.str_p, sp.str_len, sz, 0)
+        fp: ptr<IRFunc> = ir.ir_func_ptr(ctx.out, ctx.cur_func_idx)
+        fp.locals_count = fp.locals_count + 1
+        if sp.b >= 0 {
+            v: IRVal
+            lower_expr_into(ctx, sp.b, &v)
+            lower_store(ctx, stmt_idx, &v)
+        }
+        ret
+    }
+    if sp.kind == NODE_ASSIGN {
+        if sp.val_i64 == 59 {
+            v: IRVal
+            lower_expr_into(ctx, sp.b, &v)
+            lower_store(ctx, sp.a, &v)
+            ret
+        }
+        old_v: IRVal
+        rhs_v: IRVal
+        lower_expr_into(ctx, sp.a, &old_v)
+        lower_expr_into(ctx, sp.b, &rhs_v)
+        tmp: IRVal
+        new_temp_into(ctx, &tmp)
+        bi: i64 = ir.ir_emit(ctx.out, IR_BINOP)
+        bp_i: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, bi)
+        bp_i.sub_op = sp.val_i64 - 21
+        ir.ir_set_dst(bp_i, &tmp)
+        ir.ir_set_a(bp_i, &old_v)
+        ir.ir_set_b(bp_i, &rhs_v)
+        lower_store(ctx, sp.a, &tmp)
+        ret
+    }
+    if sp.kind == NODE_RET {
+        rv: IRVal
+        rv.kind = VAL_NONE
+        rv.num = 0
+        rv.str_p = 0 as ptr<u8>
+        rv.str_len = 0
+        if sp.a >= 0 {
+            lower_expr_into(ctx, sp.a, &rv)
+        }
+        ri: i64 = ir.ir_emit(ctx.out, IR_RET)
+        rp: ptr<IRInstr> = ir.ir_instr_ptr(ctx.out, ri)
+        ir.ir_set_a(rp, &rv)
+        ret
+    }
+	
+    if sp.kind == NODE_EXPR_STMT {
+        dummy: IRVal
+        lower_expr_into(ctx, sp.a, &dummy)
+        ret
+    }
+    if sp.kind == NODE_IF {
+        else_l: i64 = new_label_id(ctx)
+        end_l: i64 = new_label_id(ctx)
+        cond_v: IRVal
+        lower_expr_into(ctx, sp.a, &cond_v)
+        emit_jmp(ctx, IR_JMP_IF_ZERO, &cond_v, else_l)
+        lower_block(ctx, sp.b)
+        if sp.c >= 0 {
+            nv: IRVal
+            nv.kind = 0
+            nv.num = 0
+            nv.str_p = 0 as ptr<u8>
+            nv.str_len = 0
+            emit_jmp(ctx, IR_JMP, &nv, end_l)
+            emit_label(ctx, else_l)
+            lower_block(ctx, sp.c)
+            emit_label(ctx, end_l)
+        } else {
+            emit_label(ctx, else_l)
+        }
+        ret
+    }
+    if sp.kind == NODE_WHILE {
+        start_l: i64 = new_label_id(ctx)
+        end_l: i64 = new_label_id(ctx)
+        d: i64 = ctx.loop_depth
+        ctx.loop_starts[d] = start_l
+        ctx.loop_ends[d] = end_l
+        ctx.loop_depth = d + 1
+        emit_label(ctx, start_l)
+        cond_v: IRVal
+        lower_expr_into(ctx, sp.a, &cond_v)
+        emit_jmp(ctx, IR_JMP_IF_ZERO, &cond_v, end_l)
+        lower_block(ctx, sp.b)
+        nv: IRVal
+        nv.kind = 0
+        nv.num = 0
+        nv.str_p = 0 as ptr<u8>
+        nv.str_len = 0
+        emit_jmp(ctx, IR_JMP, &nv, start_l)
+        emit_label(ctx, end_l)
+        ctx.loop_depth = d
+        ret
+    }
+    if sp.kind == NODE_LOOP {
+        start_l: i64 = new_label_id(ctx)
+        end_l: i64 = new_label_id(ctx)
+        d: i64 = ctx.loop_depth
+        ctx.loop_starts[d] = start_l
+        ctx.loop_ends[d] = end_l
+        ctx.loop_depth = d + 1
+        emit_label(ctx, start_l)
+        lower_block(ctx, sp.a)
+        nv: IRVal
+        nv.kind = 0
+        nv.num = 0
+        nv.str_p = 0 as ptr<u8>
+        nv.str_len = 0
+        emit_jmp(ctx, IR_JMP, &nv, start_l)
+        emit_label(ctx, end_l)
+        ctx.loop_depth = d
+        ret
+    }
+    if sp.kind == NODE_BREAK {
+        if ctx.loop_depth > 0 {
+            nv: IRVal
+            nv.kind = 0
+            nv.num = 0
+            nv.str_p = 0 as ptr<u8>
+            nv.str_len = 0
+            emit_jmp(ctx, IR_JMP, &nv, ctx.loop_ends[ctx.loop_depth - 1])
+        }
+        ret
+    }
+    if sp.kind == NODE_CONTINUE {
+        if ctx.loop_depth > 0 {
+            nv: IRVal
+            nv.kind = 0
+            nv.num = 0
+            nv.str_p = 0 as ptr<u8>
+            nv.str_len = 0
+            emit_jmp(ctx, IR_JMP, &nv, ctx.loop_starts[ctx.loop_depth - 1])
+        }
+        ret
+    }
+}
+
+export fn lower_register_names(ctx: ptr<LowerCtx>, mod_idx: i64) {
+    mp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, mod_idx)
+    i: i64 = 0
+    while i < mp.b {
+        d_idx: i64 = ast.ast_get_child(ctx.pool, mp.a + i)
+        dp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, d_idx)
+        if dp.kind == NODE_STRUCT_DECL {
+            if find_sym(ctx, SYM_STRUCT, dp.str_p, dp.str_len, 0) < 0 {
+                add_sym(ctx, SYM_STRUCT, dp.str_p, dp.str_len, 0 as ptr<u8>, 0, -1, 0, 0)
+            }
+        }
+        i = i + 1
+    }
+}
+
+export fn lower_register_types(ctx: ptr<LowerCtx>, mod_idx: i64) {
+    mp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, mod_idx)
+    i: i64 = 0
+    while i < mp.b {
+        d_idx: i64 = ast.ast_get_child(ctx.pool, mp.a + i)
+        dp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, d_idx)
+
+        if dp.kind == NODE_STRUCT_DECL {
+            cur_off: i64 = 0
+            max_al: i64 = 1
+            j: i64 = 0
+            while j < dp.b {
+                f_idx: i64 = ast.ast_get_child(ctx.pool, dp.a + j)
+                fp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, f_idx)
+                fsz: i64 = type_size(ctx, fp.a)
+                fal: i64 = type_align(ctx, fp.a)
+                if fal > max_al { max_al = fal }
+                cur_off = low_align_up(cur_off, fal)
+                add_sym(ctx, SYM_FIELD, fp.str_p, fp.str_len, dp.str_p, dp.str_len, fp.a, cur_off, fsz)
+                cur_off = cur_off + fsz
+                j = j + 1
+            }
+            total_sz: i64 = low_align_up(cur_off, max_al)
+            sidx: i64 = find_sym(ctx, SYM_STRUCT, dp.str_p, dp.str_len, 0)
+            if sidx >= 0 {
+                sp: ptr<SymEntry> = sym_ptr(ctx, sidx)
+                sp.val = total_sz
+            } else {
+                add_sym(ctx, SYM_STRUCT, dp.str_p, dp.str_len, 0 as ptr<u8>, 0, -1, total_sz, 0)
+            }
+        }
+
+        if dp.kind == NODE_CONST_DECL {
+            vp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, dp.b)
+            add_sym(ctx, SYM_CONST, dp.str_p, dp.str_len, 0 as ptr<u8>, 0, dp.a, vp.val_i64, 0)
+        }
+
+        if dp.kind == NODE_GLOBAL_VAR {
+            gsz: i64 = type_size(ctx, dp.a)
+            add_sym(ctx, SYM_GLOBAL, dp.str_p, dp.str_len, 0 as ptr<u8>, 0, dp.a, gsz, 0)
+        }
+
+        i = i + 1
+    }
+    ctx.local_start = ctx.sym_count
+}
+
+export fn lower_module(ctx: ptr<LowerCtx>, mod_idx: i64) {
+    mp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, mod_idx)
+    ctx.cur_mod_p = mp.str_p
+    ctx.cur_mod_len = mp.str_len
+
+    i: i64 = 0
+    while i < mp.b {
+        d_idx: i64 = ast.ast_get_child(ctx.pool, mp.a + i)
+        dp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, d_idx)
+
+        if dp.kind == NODE_FN_DECL {
+            fidx: i64 = ir.ir_add_func(ctx.out)
+            ctx.cur_func_idx = fidx
+            ctx.sym_count = ctx.local_start
+            ctx.temp_counter = 0
+
+            fp: ptr<IRFunc> = ir.ir_func_ptr(ctx.out, fidx)
+            fp.name_p = dp.str_p
+            fp.name_len = dp.str_len
+            fp.mod_p = ctx.cur_mod_p
+            fp.mod_len = ctx.cur_mod_len
+            fp.ret_size = type_size(ctx, dp.a)
+            fp.ret_is_float = 0
+            fp.is_export = dp.val_i64 & 1
+            fp.is_extern = (dp.val_i64 >> 1) & 1
+            fp.params_start = ctx.out.var_count
+            fp.params_count = 0
+            fp.locals_start = ctx.out.var_count
+            fp.locals_count = 0
+            fp.instr_start = ctx.out.instr_count
+            fp.instr_count = 0
+
+            if dp.c >= 0 {
+                pi: i64 = 0
+                while pi < 64 {
+                    p_idx: i64 = ast.ast_get_child(ctx.pool, dp.c + pi)
+                    if p_idx < 0 || p_idx >= ctx.pool.node_count { break }
+                    pp: ptr<ASTNode> = ast.ast_node_ptr(ctx.pool, p_idx)
+                    if pp.kind != NODE_FN_PARAM { break }
+                    psz: i64 = type_size(ctx, pp.a)
+                    add_sym(ctx, SYM_LOCAL, pp.str_p, pp.str_len, 0 as ptr<u8>, 0, pp.a, psz, 0)
+                    ir.ir_add_var(ctx.out, pp.str_p, pp.str_len, psz, 0)
+                    fp = ir.ir_func_ptr(ctx.out, fidx)
+                    fp.params_count = fp.params_count + 1
+                    fp.locals_start = ctx.out.var_count
+                    pi = pi + 1
+                }
+            }
+
+            if dp.b >= 0 {
+                lower_block(ctx, dp.b)
+            }
+
+            fp = ir.ir_func_ptr(ctx.out, fidx)
+            fp.instr_count = ctx.out.instr_count - fp.instr_start
+            fp.temp_count = ctx.temp_counter
+        }
+
+        i = i + 1
+    }
+}

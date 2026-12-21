@@ -1,0 +1,298 @@
+module ir
+
+export const VAL_NONE: i64   = 0
+export const VAL_CONST: i64  = 1
+export const VAL_STR: i64    = 2
+export const VAL_FLOAT: i64  = 3
+export const VAL_VAR: i64    = 4
+export const VAL_TEMP: i64   = 5
+export const VAL_GLOBAL: i64 = 6
+
+export const IR_LABEL: i64       = 1
+export const IR_MOV: i64         = 2
+export const IR_BINOP: i64       = 3
+export const IR_CMP: i64         = 4
+export const IR_UNOP: i64        = 5
+export const IR_LOAD: i64        = 6
+export const IR_STORE: i64       = 7
+export const IR_ADDR_OF: i64     = 8
+export const IR_LEA_FIELD: i64   = 9
+export const IR_LEA_INDEX: i64   = 10
+export const IR_CALL: i64        = 11
+export const IR_RET: i64         = 12
+export const IR_JMP: i64         = 13
+export const IR_JMP_IF: i64      = 14
+export const IR_JMP_IF_ZERO: i64 = 15
+export const IR_ALLOC: i64       = 16
+export const IR_FREE: i64        = 17
+
+export struct IRVal {
+    kind: i64
+    num: i64
+    str_p: ptr<u8>
+    str_len: i64
+}
+
+export struct IRInstr {
+    op: i64
+    sub_op: i64
+    size: i64
+    is_float: i64
+    dst: IRVal
+    a: IRVal
+    b: IRVal
+    target_p: ptr<u8>
+    target_len: i64
+    args_start: i64
+    args_count: i64
+}
+
+export struct IRVar {
+    name_p: ptr<u8>
+    name_len: i64
+    size: i64
+    is_float: i64
+    slot: i64
+    reg: i64
+}
+
+export struct IRFunc {
+    name_p: ptr<u8>
+    name_len: i64
+    mod_p: ptr<u8>
+    mod_len: i64
+    ret_size: i64
+    ret_is_float: i64
+    is_export: i64
+    is_extern: i64
+    params_start: i64
+    params_count: i64
+    locals_start: i64
+    locals_count: i64
+    instr_start: i64
+    instr_count: i64
+    temp_count: i64
+}
+
+export struct IRString {
+    p: ptr<u8>
+    len: i64
+}
+
+export struct IRModule {
+    instrs: ptr<IRInstr>
+    instr_count: i64
+    instr_cap: i64
+    funcs: ptr<IRFunc>
+    func_count: i64
+    func_cap: i64
+    vars: ptr<IRVar>
+    var_count: i64
+    var_cap: i64
+    call_args: ptr<IRVal>
+    arg_count: i64
+    arg_cap: i64
+    strings: ptr<IRString>
+    str_count: i64
+    str_cap: i64
+}
+
+export fn ir_val_none() -> IRVal {
+    v: IRVal
+    v.kind = VAL_NONE
+    v.num = 0
+    v.str_p = 0 as ptr<u8>
+    v.str_len = 0
+    ret v
+}
+
+export fn ir_val_const(n: i64) -> IRVal {
+    v: IRVal
+    v.kind = VAL_CONST
+    v.num = n
+    v.str_p = 0 as ptr<u8>
+    v.str_len = 0
+    ret v
+}
+
+export fn ir_val_temp(id: i64) -> IRVal {
+    v: IRVal
+    v.kind = VAL_TEMP
+    v.num = id
+    v.str_p = 0 as ptr<u8>
+    v.str_len = 0
+    ret v
+}
+
+export fn ir_val_var(p: ptr<u8>, len: i64) -> IRVal {
+    v: IRVal
+    v.kind = VAL_VAR
+    v.num = 0
+    v.str_p = p
+    v.str_len = len
+    ret v
+}
+
+export fn ir_val_global(p: ptr<u8>, len: i64) -> IRVal {
+    v: IRVal
+    v.kind = VAL_GLOBAL
+    v.num = 0
+    v.str_p = p
+    v.str_len = len
+    ret v
+}
+
+export fn ir_val_str(str_idx: i64) -> IRVal {
+    v: IRVal
+    v.kind = VAL_STR
+    v.num = str_idx
+    v.str_p = 0 as ptr<u8>
+    v.str_len = 0
+    ret v
+}
+
+export fn ir_module_init(m: ptr<IRModule>) {
+    m.instr_cap = 32768
+    m.instr_count = 0
+    m.instrs = alloc(32768 * sizeof(IRInstr)) as ptr<IRInstr>
+
+    m.func_cap = 128
+    m.func_count = 0
+    m.funcs = alloc(128 * sizeof(IRFunc)) as ptr<IRFunc>
+
+    m.var_cap = 8192
+    m.var_count = 0
+    m.vars = alloc(8192 * sizeof(IRVar)) as ptr<IRVar>
+
+    m.arg_cap = 8192
+    m.arg_count = 0
+    m.call_args = alloc(8192 * sizeof(IRVal)) as ptr<IRVal>
+
+    m.str_cap = 256
+    m.str_count = 0
+    m.strings = alloc(256 * sizeof(IRString)) as ptr<IRString>
+}
+
+export fn ir_intern_str(m: ptr<IRModule>, p: ptr<u8>, len: i64) -> i64 {
+    if m.str_count >= m.str_cap {
+        nc: i64 = m.str_cap * 2
+        m.strings = realloc(m.strings as ptr<u8>, nc * sizeof(IRString)) as ptr<IRString>
+        m.str_cap = nc
+    }
+    idx: i64 = m.str_count
+    m.str_count = m.str_count + 1
+    sp: ptr<IRString> = ((m.strings as i64) + (idx * sizeof(IRString))) as ptr<IRString>
+    sp.p = p
+    sp.len = len
+    ret idx
+}
+
+export fn ir_add_func(m: ptr<IRModule>) -> i64 {
+    if m.func_count >= m.func_cap {
+        nc: i64 = m.func_cap * 2
+        m.funcs = realloc(m.funcs as ptr<u8>, nc * sizeof(IRFunc)) as ptr<IRFunc>
+        m.func_cap = nc
+    }
+    idx: i64 = m.func_count
+    m.func_count = m.func_count + 1
+    ret idx
+}
+
+export fn ir_func_ptr(m: ptr<IRModule>, idx: i64) -> ptr<IRFunc> {
+    ret ((m.funcs as i64) + (idx * sizeof(IRFunc))) as ptr<IRFunc>
+}
+
+export fn ir_add_var(m: ptr<IRModule>, name_p: ptr<u8>, name_len: i64, size: i64, is_float: i64) -> i64 {
+    if m.var_count >= m.var_cap {
+        nc: i64 = m.var_cap * 2
+        m.vars = realloc(m.vars as ptr<u8>, nc * sizeof(IRVar)) as ptr<IRVar>
+        m.var_cap = nc
+    }
+    idx: i64 = m.var_count
+    m.var_count = m.var_count + 1
+    vp: ptr<IRVar> = ((m.vars as i64) + (idx * sizeof(IRVar))) as ptr<IRVar>
+    vp.name_p = name_p
+    vp.name_len = name_len
+    vp.size = size
+    vp.is_float = is_float
+    vp.slot = 0
+    vp.reg = -1
+    ret idx
+}
+
+export fn ir_var_ptr(m: ptr<IRModule>, idx: i64) -> ptr<IRVar> {
+    ret ((m.vars as i64) + (idx * sizeof(IRVar))) as ptr<IRVar>
+}
+
+export fn ir_emit(m: ptr<IRModule>, op: i64) -> i64 {
+    if m.instr_count >= m.instr_cap {
+        nc: i64 = m.instr_cap * 2
+        m.instrs = realloc(m.instrs as ptr<u8>, nc * sizeof(IRInstr)) as ptr<IRInstr>
+        m.instr_cap = nc
+    }
+    idx: i64 = m.instr_count
+    m.instr_count = m.instr_count + 1
+    ip: ptr<IRInstr> = ((m.instrs as i64) + (idx * sizeof(IRInstr))) as ptr<IRInstr>
+    ip.op = op
+    ip.sub_op = 0
+    ip.size = 8
+    ip.is_float = 0
+    ip.dst = ir_val_none()
+    ip.a = ir_val_none()
+    ip.b = ir_val_none()
+    ip.target_p = 0 as ptr<u8>
+    ip.target_len = 0
+    ip.args_start = -1
+    ip.args_count = 0
+    ret idx
+}
+
+export fn ir_instr_ptr(m: ptr<IRModule>, idx: i64) -> ptr<IRInstr> {
+    ret ((m.instrs as i64) + (idx * sizeof(IRInstr))) as ptr<IRInstr>
+}
+
+export fn ir_push_arg(m: ptr<IRModule>, v: ptr<IRVal>) -> i64 {
+    if m.arg_count >= m.arg_cap {
+        nc: i64 = m.arg_cap * 2
+        m.call_args = realloc(m.call_args as ptr<u8>, nc * sizeof(IRVal)) as ptr<IRVal>
+        m.arg_cap = nc
+    }
+    idx: i64 = m.arg_count
+    m.arg_count = m.arg_count + 1
+    ap: ptr<IRVal> = ((m.call_args as i64) + (idx * sizeof(IRVal))) as ptr<IRVal>
+    ap.kind = v.kind
+    ap.num = v.num
+    ap.str_p = v.str_p
+    ap.str_len = v.str_len
+    ret idx
+}
+
+export fn ir_arg_ptr(m: ptr<IRModule>, idx: i64) -> ptr<IRVal> {
+    ret ((m.call_args as i64) + (idx * sizeof(IRVal))) as ptr<IRVal>
+}
+
+export fn ir_copy_val(dst: ptr<IRVal>, src: ptr<IRVal>) {
+    dst.kind = src.kind
+    dst.num = src.num
+    dst.str_p = src.str_p
+    dst.str_len = src.str_len
+}
+
+export fn ir_set_dst(ip: ptr<IRInstr>, src: ptr<IRVal>) {
+    ip.dst.kind = src.kind
+    ip.dst.num = src.num
+    ip.dst.str_p = src.str_p
+    ip.dst.str_len = src.str_len
+}
+export fn ir_set_a(ip: ptr<IRInstr>, src: ptr<IRVal>) {
+    ip.a.kind = src.kind
+    ip.a.num = src.num
+    ip.a.str_p = src.str_p
+    ip.a.str_len = src.str_len
+}
+export fn ir_set_b(ip: ptr<IRInstr>, src: ptr<IRVal>) {
+    ip.b.kind = src.kind
+    ip.b.num = src.num
+    ip.b.str_p = src.str_p
+    ip.b.str_len = src.str_len
+}

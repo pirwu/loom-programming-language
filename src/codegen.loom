@@ -1,0 +1,814 @@
+module codegen
+
+import ir
+import console
+
+extern fn cg_i64_to_str(val: i64, out_buf: ptr<u8>) -> i64
+extern fn cg_reg_name(reg_id: i64) -> ptr<u8>
+extern fn cg_cc_name(cmp_op: i64, invert: i64) -> ptr<u8>
+extern fn cg_binop_name(bin_op: i64) -> ptr<u8>
+extern fn cg_calc_frame(locals_bytes: i64, pushes_count: i64, max_call_args: i64, has_ext_calls: i64) -> i64
+
+extern fn low_slice_eq(p1: ptr<u8>, l1: i64, p2: ptr<u8>, l2: i64) -> i64
+extern fn low_slice_eq_cstr(p1: ptr<u8>, l1: i64, cstr: ptr<u8>) -> i64
+extern fn low_align_up(val: i64, align: i64) -> i64
+extern fn loom_strlen(s: ptr<u8>) -> i64
+
+export struct AsmBuf {
+    data: ptr<u8>
+    len: i64
+    cap: i64
+}
+
+struct SlotEntry {
+    is_temp: i64
+    id: i64
+    name_p: ptr<u8>
+    name_len: i64
+    offset: i64
+}
+
+struct ExtSym {
+    p: ptr<u8>
+    len: i64
+}
+
+struct CodegenCtx {
+    m: ptr<IRModule>
+    out: AsmBuf
+    slots: ptr<SlotEntry>
+    slot_count: i64
+    slot_cap: i64
+    exts: ptr<ExtSym>
+    ext_count: i64
+    ext_cap: i64
+    frame_size: i64
+    temps_base: i64
+    sret_slot: i64
+    lbl_counter: i64
+    cur_fn_idx: i64
+}
+
+fn buf_init(b: ptr<AsmBuf>) {
+    b.cap = 262144
+    b.len = 0
+    b.data = alloc(262144)
+}
+
+fn buf_ensure(b: ptr<AsmBuf>, extra: i64) {
+    if b.len + extra + 1 >= b.cap {
+        nc: i64 = b.cap * 2
+        while nc <= b.len + extra + 1 {
+            nc = nc * 2
+        }
+        b.data = realloc(b.data, nc)
+        b.cap = nc
+    }
+}
+
+fn emit_slice(b: ptr<AsmBuf>, p: ptr<u8>, len: i64) {
+    if len <= 0 { ret }
+    buf_ensure(b, len)
+    i: i64 = 0
+    while i < len {
+        sp: ptr<u8> = ((p as i64) + i) as ptr<u8>
+        dp: ptr<u8> = ((b.data as i64) + b.len + i) as ptr<u8>
+        *dp = *sp
+        i = i + 1
+    }
+    b.len = b.len + len
+}
+
+fn emit_cstr(b: ptr<AsmBuf>, s: ptr<u8>) {
+    n: i64 = loom_strlen(s)
+    emit_slice(b, s, n)
+}
+
+fn emit_byte(b: ptr<AsmBuf>, ch: i64) {
+    buf_ensure(b, 1)
+    dp: ptr<u8> = ((b.data as i64) + b.len) as ptr<u8>
+    *dp = (ch & 255) as u8
+    b.len = b.len + 1
+}
+
+fn emit_i64(b: ptr<AsmBuf>, v: i64) {
+    tmp: [32]u8
+    n: i64 = cg_i64_to_str(v, (&tmp) as ptr<u8>)
+    emit_slice(b, (&tmp) as ptr<u8>, n)
+}
+
+fn emit_escaped_str(b: ptr<AsmBuf>, p: ptr<u8>, len: i64) {
+    i: i64 = 0
+    while i < len {
+        sp: ptr<u8> = ((p as i64) + i) as ptr<u8>
+        ch: i64 = ((*sp) as i64) & 255
+        if ch == 92 {
+            emit_cstr(b, "\\\\")
+        } else {
+            if ch == 34 {
+                emit_cstr(b, "\\\"")
+            } else {
+                if ch == 10 {
+                    emit_cstr(b, "\\n")
+                } else {
+                    if ch == 13 {
+                        emit_cstr(b, "\\r")
+                    } else {
+                        if ch == 9 {
+                            emit_cstr(b, "\\t")
+                        } else {
+                            emit_byte(b, ch)
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn add_ext(ctx: ptr<CodegenCtx>, p: ptr<u8>, len: i64) {
+    if len <= 0 { ret }
+    i: i64 = 0
+    while i < ctx.ext_count {
+        ep: ptr<ExtSym> = ((ctx.exts as i64) + (i * sizeof(ExtSym))) as ptr<ExtSym>
+        if low_slice_eq(ep.p, ep.len, p, len) == 1 {
+            ret
+        }
+        i = i + 1
+    }
+    if ctx.ext_count >= ctx.ext_cap {
+        nc: i64 = ctx.ext_cap * 2
+        ctx.exts = realloc(ctx.exts as ptr<u8>, nc * sizeof(ExtSym)) as ptr<ExtSym>
+        ctx.ext_cap = nc
+    }
+    idx: i64 = ctx.ext_count
+    ctx.ext_count = ctx.ext_count + 1
+    ep: ptr<ExtSym> = ((ctx.exts as i64) + (idx * sizeof(ExtSym))) as ptr<ExtSym>
+    ep.p = p
+    ep.len = len
+}
+
+fn add_ext_cstr(ctx: ptr<CodegenCtx>, s: ptr<u8>) {
+    add_ext(ctx, s, loom_strlen(s))
+}
+
+fn is_defined_func(ctx: ptr<CodegenCtx>, mod_p: ptr<u8>, mod_l: i64, fn_p: ptr<u8>, fn_l: i64) -> i64 {
+    i: i64 = 0
+    while i < ctx.m.func_count {
+        fp: ptr<IRFunc> = ir.ir_func_ptr(ctx.m, i)
+        if fp.is_extern == 0 {
+            if low_slice_eq(fp.name_p, fp.name_len, fn_p, fn_l) == 1 {
+                ret i + 1
+            }
+        }
+        i = i + 1
+    }
+    ret 0
+}
+
+fn emit_func_sym(b: ptr<AsmBuf>, mod_p: ptr<u8>, mod_l: i64, fn_p: ptr<u8>, fn_l: i64) {
+    if fn_l > 0 {
+        first_p: ptr<u8> = fn_p
+        first_ch: i64 = ((*first_p) as i64) & 255
+        if first_ch == 95 {
+            emit_slice(b, fn_p, fn_l)
+            ret
+        }
+    }
+    if low_slice_eq_cstr(mod_p, mod_l, "main") == 1 && low_slice_eq_cstr(fn_p, fn_l, "main") == 1 {
+        emit_cstr(b, "main")
+        ret
+    }
+    if mod_l > 0 {
+        emit_slice(b, mod_p, mod_l)
+        emit_byte(b, 95)
+    }
+    emit_slice(b, fn_p, fn_l)
+}
+
+fn alloc_slot(ctx: ptr<CodegenCtx>, is_temp: i64, id: i64, np: ptr<u8>, nl: i64, off: i64) {
+    if ctx.slot_count >= ctx.slot_cap {
+        nc: i64 = ctx.slot_cap * 2
+        ctx.slots = realloc(ctx.slots as ptr<u8>, nc * sizeof(SlotEntry)) as ptr<SlotEntry>
+        ctx.slot_cap = nc
+    }
+    idx: i64 = ctx.slot_count
+    ctx.slot_count = ctx.slot_count + 1
+    sp: ptr<SlotEntry> = ((ctx.slots as i64) + (idx * sizeof(SlotEntry))) as ptr<SlotEntry>
+    sp.is_temp = is_temp
+    sp.id = id
+    sp.name_p = np
+    sp.name_len = nl
+    sp.offset = off
+}
+
+fn find_slot(ctx: ptr<CodegenCtx>, v: ptr<IRVal>) -> i64 {
+    if v.kind == 5 {
+        ret ctx.temps_base + ((v.num + 1) * 8)
+    }
+    i: i64 = 0
+    while i < ctx.slot_count {
+        sp: ptr<SlotEntry> = ((ctx.slots as i64) + (i * sizeof(SlotEntry))) as ptr<SlotEntry>
+        if v.kind == 4 && sp.is_temp == 0 && low_slice_eq(sp.name_p, sp.name_len, v.str_p, v.str_len) == 1 {
+            ret sp.offset
+        }
+        i = i + 1
+    }
+    ret -8
+}
+
+fn emit_load_val(ctx: ptr<CodegenCtx>, b: ptr<AsmBuf>, v: ptr<IRVal>, reg: ptr<u8>) {
+    if v.kind == 1 {
+        if v.num == 0 {
+            emit_cstr(b, "    xor ")
+            emit_cstr(b, reg)
+            emit_cstr(b, ", ")
+            emit_cstr(b, reg)
+            emit_byte(b, 10)
+        } else {
+            emit_cstr(b, "    mov ")
+            emit_cstr(b, reg)
+            emit_cstr(b, ", ")
+            emit_i64(b, v.num)
+            emit_byte(b, 10)
+        }
+        ret
+    }
+    if v.kind == 2 {
+        emit_cstr(b, "    lea ")
+        emit_cstr(b, reg)
+        emit_cstr(b, ", [Lstr_")
+        emit_i64(b, v.num)
+        emit_cstr(b, "]\n")
+        ret
+    }
+    if v.kind == 6 {
+        emit_cstr(b, "    mov ")
+        emit_cstr(b, reg)
+        emit_cstr(b, ", qword [")
+        emit_slice(b, v.str_p, v.str_len)
+        emit_cstr(b, "]\n")
+        ret
+    }
+    off: i64 = find_slot(ctx, v)
+    emit_cstr(b, "    mov ")
+    emit_cstr(b, reg)
+    emit_cstr(b, ", qword [bp - ")
+    emit_i64(b, off)
+    emit_cstr(b, "]\n")
+}
+
+fn emit_bp_store(b: ptr<AsmBuf>, off: i64, reg: ptr<u8>) {
+    emit_cstr(b, "    mov qword [bp - ")
+    emit_i64(b, off)
+    emit_cstr(b, "], ")
+    emit_cstr(b, reg)
+    emit_byte(b, 10)
+}
+
+fn emit_store_val(ctx: ptr<CodegenCtx>, b: ptr<AsmBuf>, v: ptr<IRVal>, reg: ptr<u8>) {
+    if v.kind == 0 { ret }
+    if v.kind == 6 {
+        emit_cstr(b, "    mov qword [")
+        emit_slice(b, v.str_p, v.str_len)
+        emit_cstr(b, "], ")
+        emit_cstr(b, reg)
+        emit_byte(b, 10)
+        ret
+    }
+    off: i64 = find_slot(ctx, v)
+    emit_bp_store(b, off, reg)
+}
+
+fn emit_local_label(b: ptr<AsmBuf>, fn_idx: i64, lbl_id: i64) {
+    emit_cstr(b, ".Lf")
+    emit_i64(b, fn_idx)
+    emit_cstr(b, "_L")
+    emit_i64(b, lbl_id)
+}
+
+
+fn emit_load_a(ctx: ptr<CodegenCtx>, b: ptr<AsmBuf>, ip: ptr<IRInstr>, reg: ptr<u8>) {
+    v: IRVal
+    v.kind = ip.a.kind
+    v.num = ip.a.num
+    v.str_p = ip.a.str_p
+    v.str_len = ip.a.str_len
+    emit_load_val(ctx, b, &v, reg)
+}
+fn emit_load_b(ctx: ptr<CodegenCtx>, b: ptr<AsmBuf>, ip: ptr<IRInstr>, reg: ptr<u8>) {
+    v: IRVal
+    v.kind = ip.b.kind
+    v.num = ip.b.num
+    v.str_p = ip.b.str_p
+    v.str_len = ip.b.str_len
+    emit_load_val(ctx, b, &v, reg)
+}
+fn emit_store_dst(ctx: ptr<CodegenCtx>, b: ptr<AsmBuf>, ip: ptr<IRInstr>, reg: ptr<u8>) {
+    v: IRVal
+    v.kind = ip.dst.kind
+    v.num = ip.dst.num
+    v.str_p = ip.dst.str_p
+    v.str_len = ip.dst.str_len
+    emit_store_val(ctx, b, &v, reg)
+}
+fn find_slot_a(ctx: ptr<CodegenCtx>, ip: ptr<IRInstr>) -> i64 {
+    v: IRVal
+    v.kind = ip.a.kind
+    v.num = ip.a.num
+    v.str_p = ip.a.str_p
+    v.str_len = ip.a.str_len
+    ret find_slot(ctx, &v)
+}
+
+fn gen_function(ctx: ptr<CodegenCtx>, b: ptr<AsmBuf>, fn_idx: i64) {
+    fp: ptr<IRFunc> = ir.ir_func_ptr(ctx.m, fn_idx)
+    if fp.is_extern != 0 { ret }
+
+    ctx.cur_fn_idx = fn_idx
+    ctx.slot_count = 0
+    call_sret_off: i64 = 0
+
+    cur_off: i64 = 0
+    vi: i64 = 0
+    while vi < fp.params_count + fp.locals_count {
+        vp: ptr<IRVar> = ir.ir_var_ptr(ctx.m, fp.params_start + vi)
+        sz: i64 = vp.size
+        if sz < 8 { sz = 8 }
+        cur_off = low_align_up(cur_off + sz, 8)
+        alloc_slot(ctx, 0, 0, vp.name_p, vp.name_len, cur_off)
+        vi = vi + 1
+    }
+
+    ctx.temps_base = cur_off
+    ti: i64 = 0
+    while ti < fp.temp_count {
+        cur_off = cur_off + 8
+        ti = ti + 1
+    }
+
+    ctx.sret_slot = 0
+    if fp.ret_size > 8 {
+        cur_off = cur_off + 8
+        ctx.sret_slot = cur_off
+    }
+
+    max_args: i64 = 0
+    max_sret_call: i64 = 0
+    has_ext: i64 = 0
+    ii: i64 = 0
+    while ii < fp.instr_count {
+        ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.m, fp.instr_start + ii)
+        if ip.op == IR_CALL {
+            eff_args: i64 = ip.args_count
+            d_idx: i64 = is_defined_func(ctx, ip.a.str_p, ip.a.str_len, ip.target_p, ip.target_len)
+            if d_idx > 0 {
+                dfp: ptr<IRFunc> = ir.ir_func_ptr(ctx.m, d_idx - 1)
+                if dfp.ret_size > 8 {
+                    eff_args = eff_args + 1
+                    if dfp.ret_size > max_sret_call {
+                        max_sret_call = dfp.ret_size
+                    }
+                }
+            }
+            if eff_args > max_args {
+                max_args = eff_args
+            }
+            has_ext = 1
+        }
+        if ip.op == IR_ALLOC || ip.op == IR_FREE {
+            has_ext = 1
+        }
+        ii = ii + 1
+    }
+
+    if max_sret_call > 0 {
+        cur_off = low_align_up(cur_off + max_sret_call, 8)
+        call_sret_off = cur_off
+    }
+
+    ctx.frame_size = cg_calc_frame(cur_off, 1, max_args, has_ext)
+
+    emit_func_sym(b, fp.mod_p, fp.mod_len, fp.name_p, fp.name_len)
+    emit_cstr(b, ":\n")
+    emit_cstr(b, "    push bp\n")
+    emit_cstr(b, "    mov bp, sp\n")
+    if ctx.frame_size > 0 {
+        emit_cstr(b, "    sub sp, ")
+        emit_i64(b, ctx.frame_size)
+        emit_byte(b, 10)
+    }
+
+    arg_shift: i64 = 0
+    if fp.ret_size > 8 {
+        emit_cstr(b, "    mov qword [bp - ")
+        emit_i64(b, ctx.sret_slot)
+        emit_cstr(b, "], r1\n")
+        arg_shift = 1
+    }
+
+    pi: i64 = 0
+    while pi < fp.params_count {
+        pvar: ptr<IRVar> = ir.ir_var_ptr(ctx.m, fp.params_start + pi)
+        tmp_v: IRVal
+        tmp_v.kind = 4
+        tmp_v.num = 0
+        tmp_v.str_p = pvar.name_p
+        tmp_v.str_len = pvar.name_len
+        poff: i64 = find_slot(ctx, &tmp_v)
+        eff_pi: i64 = pi + arg_shift
+        if eff_pi < 4 {
+            rname: ptr<u8> = "r1"
+            if eff_pi == 1 { rname = "r2" }
+            if eff_pi == 2 { rname = "r3" }
+            if eff_pi == 3 { rname = "r4" }
+            emit_bp_store(b, poff, rname)
+        } else {
+            stk_off: i64 = 48 + ((eff_pi - 4) * 8)
+            emit_cstr(b, "    mov r0, qword [bp + ")
+            emit_i64(b, stk_off)
+            emit_cstr(b, "]\n    mov qword [bp - ")
+            emit_i64(b, poff)
+            emit_cstr(b, "], r0\n")
+        }
+        pi = pi + 1
+    }
+
+    ii = 0
+    while ii < fp.instr_count {
+        ip: ptr<IRInstr> = ir.ir_instr_ptr(ctx.m, fp.instr_start + ii)
+
+        if ip.op == IR_LABEL {
+            emit_local_label(b, fn_idx, ip.sub_op)
+            emit_cstr(b, ":\n")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_MOV {
+            emit_load_a(ctx, b, ip, "r0")
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_BINOP {
+            emit_load_a(ctx, b, ip, "r0")
+            emit_load_b(ctx, b, ip, "r1")
+            if ip.sub_op == 48 {
+                emit_cstr(b, "    mov r2, r0\n    sar r2, 63\n    idiv r1\n")
+            } else {
+                if ip.sub_op == 49 {
+                    emit_cstr(b, "    mov r2, r0\n    sar r2, 63\n    idiv r1\n    mov r0, r2\n")
+                } else {
+                    op_s: ptr<u8> = cg_binop_name(ip.sub_op)
+                    emit_cstr(b, "    ")
+                    emit_cstr(b, op_s)
+                    emit_cstr(b, " r0, r1\n")
+                }
+            }
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_CMP {
+            emit_load_a(ctx, b, ip, "r0")
+            emit_load_b(ctx, b, ip, "r1")
+            emit_cstr(b, "    cmp r0, r1\n")
+            cc_s: ptr<u8> = cg_cc_name(ip.sub_op, 0)
+            lbl_t: i64 = ctx.lbl_counter
+            ctx.lbl_counter = ctx.lbl_counter + 1
+            lbl_e: i64 = ctx.lbl_counter
+            ctx.lbl_counter = ctx.lbl_counter + 1
+
+            emit_cstr(b, "    mov r0, 0\n    ")
+            emit_cstr(b, cc_s)
+            emit_cstr(b, " .Lcmp_t")
+            emit_i64(b, lbl_t)
+            emit_cstr(b, "\n    jmp .Lcmp_e")
+            emit_i64(b, lbl_e)
+            emit_cstr(b, "\n.Lcmp_t")
+            emit_i64(b, lbl_t)
+            emit_cstr(b, ":\n    mov r0, 1\n.Lcmp_e")
+            emit_i64(b, lbl_e)
+            emit_cstr(b, ":\n")
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+		if ip.op == IR_UNOP {
+			emit_load_a(ctx, b, ip, "r0")
+			if ip.sub_op == 46 {
+				emit_cstr(b, "    neg r0\n")
+			} else {
+				if ip.sub_op == 58 {
+					lbl_t: i64 = ctx.lbl_counter
+					ctx.lbl_counter = ctx.lbl_counter + 1
+					lbl_e: i64 = ctx.lbl_counter
+					ctx.lbl_counter = ctx.lbl_counter + 1
+					emit_cstr(b, "    cmp r0, 0\n    mov r0, 0\n    je .Lunop_t")
+					emit_i64(b, lbl_t)
+					emit_cstr(b, "\n    jmp .Lunop_e")
+					emit_i64(b, lbl_e)
+					emit_cstr(b, "\n.Lunop_t")
+					emit_i64(b, lbl_t)
+					emit_cstr(b, ":\n    mov r0, 1\n.Lunop_e")
+					emit_i64(b, lbl_e)
+					emit_cstr(b, ":\n")
+				} else {
+					emit_cstr(b, "    not r0\n")
+				}
+			}
+			emit_store_dst(ctx, b, ip, "r0")
+			ii = ii + 1
+			continue
+		}
+		
+        if ip.op == IR_ADDR_OF {
+            off: i64 = find_slot_a(ctx, ip)
+            emit_cstr(b, "    lea r0, [bp - ")
+            emit_i64(b, off)
+            emit_cstr(b, "]\n")
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_LEA_FIELD {
+            emit_load_a(ctx, b, ip, "r0")
+            if ip.sub_op != 0 {
+                emit_cstr(b, "    add r0, ")
+                emit_i64(b, ip.sub_op)
+                emit_byte(b, 10)
+            }
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_LEA_INDEX {
+            emit_load_a(ctx, b, ip, "r0")
+            emit_load_b(ctx, b, ip, "r1")
+            if ip.size > 1 {
+                emit_cstr(b, "    imul r1, ")
+                emit_i64(b, ip.size)
+                emit_byte(b, 10)
+            }
+            emit_cstr(b, "    add r0, r1\n")
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_LOAD {
+            emit_load_a(ctx, b, ip, "r1")
+            if ip.size == 1 {
+                emit_cstr(b, "    mov r0, byte [r1]\n    and r0, 255\n")
+            } else {
+                if ip.size == 2 {
+                    emit_cstr(b, "    mov r0, word [r1]\n")
+                } else {
+                    if ip.size == 4 {
+                        emit_cstr(b, "    mov r0, dword [r1]\n")
+                    } else {
+                        emit_cstr(b, "    mov r0, qword [r1]\n")
+                    }
+                }
+            }
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_STORE {
+            emit_load_a(ctx, b, ip, "r1")
+            emit_load_b(ctx, b, ip, "r0")
+            if ip.size == 1 {
+                emit_cstr(b, "    mov byte [r1], r0\n")
+            } else {
+                if ip.size == 2 {
+                    emit_cstr(b, "    mov word [r1], r0\n")
+                } else {
+                    if ip.size == 4 {
+                        emit_cstr(b, "    mov dword [r1], r0\n")
+                    } else {
+                        emit_cstr(b, "    mov qword [r1], r0\n")
+                    }
+                }
+            }
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_ALLOC {
+            emit_load_a(ctx, b, ip, "r1")
+            emit_cstr(b, "    call malloc\n")
+            add_ext_cstr(ctx, "malloc")
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_FREE {
+            emit_load_a(ctx, b, ip, "r1")
+            emit_cstr(b, "    call free\n")
+            add_ext_cstr(ctx, "free")
+            ii = ii + 1
+            continue
+        }
+
+        if ip.op == IR_CALL {
+            def_idx: i64 = is_defined_func(ctx, ip.a.str_p, ip.a.str_len, ip.target_p, ip.target_len)
+            call_shift: i64 = 0
+            if def_idx > 0 {
+                dfp: ptr<IRFunc> = ir.ir_func_ptr(ctx.m, def_idx - 1)
+                if dfp.ret_size > 8 {
+                    call_shift = 1
+                }
+            }
+
+            ai: i64 = ip.args_count - 1
+            while ai >= 0 {
+                eff_ai: i64 = ai + call_shift
+                if eff_ai >= 4 {
+                    ap: ptr<IRVal> = ir.ir_arg_ptr(ctx.m, ip.args_start + ai)
+                    emit_load_val(ctx, b, ap, "r0")
+                    stk_pos: i64 = 32 + ((eff_ai - 4) * 8)
+                    emit_cstr(b, "    mov qword [sp + ")
+                    emit_i64(b, stk_pos)
+                    emit_cstr(b, "], r0\n")
+                }
+                ai = ai - 1
+            }
+            ai = 0
+            while ai < ip.args_count {
+                eff_ai: i64 = ai + call_shift
+                if eff_ai < 4 {
+                    ap: ptr<IRVal> = ir.ir_arg_ptr(ctx.m, ip.args_start + ai)
+                    rname: ptr<u8> = "r1"
+                    if eff_ai == 1 { rname = "r2" }
+                    if eff_ai == 2 { rname = "r3" }
+                    if eff_ai == 3 { rname = "r4" }
+                    emit_load_val(ctx, b, ap, rname)
+                }
+                ai = ai + 1
+            }
+            if call_shift == 1 {
+                emit_cstr(b, "    lea r1, [bp - ")
+                emit_i64(b, call_sret_off)
+                emit_cstr(b, "]\n")
+            }
+
+            emit_cstr(b, "    call ")
+            if def_idx > 0 {
+                dfp2: ptr<IRFunc> = ir.ir_func_ptr(ctx.m, def_idx - 1)
+                emit_func_sym(b, dfp2.mod_p, dfp2.mod_len, dfp2.name_p, dfp2.name_len)
+            } else {
+                emit_slice(b, ip.target_p, ip.target_len)
+                add_ext(ctx, ip.target_p, ip.target_len)
+            }
+            emit_byte(b, 10)
+            emit_store_dst(ctx, b, ip, "r0")
+            ii = ii + 1
+            continue
+            }
+        if ip.op == IR_JMP {
+            emit_cstr(b, "    jmp ")
+            emit_local_label(b, fn_idx, ip.sub_op)
+            emit_byte(b, 10)
+            ii = ii + 1
+            continue
+        }
+        if ip.op == IR_JMP_IF {
+            emit_load_a(ctx, b, ip, "r0")
+            emit_cstr(b, "    test r0, r0\n    jne ")
+            emit_local_label(b, fn_idx, ip.sub_op)
+            emit_byte(b, 10)
+            ii = ii + 1
+            continue
+        }
+        if ip.op == IR_JMP_IF_ZERO {
+            emit_load_a(ctx, b, ip, "r0")
+            emit_cstr(b, "    test r0, r0\n    je ")
+            emit_local_label(b, fn_idx, ip.sub_op)
+            emit_byte(b, 10)
+            ii = ii + 1
+            continue
+        }
+        if ip.op == IR_RET {
+            if fp.ret_size > 8 && ip.a.kind == 4 {
+                src_off: i64 = find_slot_a(ctx, ip)
+                emit_cstr(b, "    lea r1, [bp - ")
+                emit_i64(b, src_off)
+                emit_cstr(b, "]\n    mov r2, qword [bp - ")
+                emit_i64(b, ctx.sret_slot)
+                emit_cstr(b, "]\n")
+                cp_off: i64 = 0
+                while cp_off < fp.ret_size {
+                    emit_cstr(b, "    mov r0, qword [r1 + ")
+                    emit_i64(b, cp_off)
+                    emit_cstr(b, "]\n    mov qword [r2 + ")
+                    emit_i64(b, cp_off)
+                    emit_cstr(b, "], r0\n")
+                    cp_off = cp_off + 8
+                }
+                emit_cstr(b, "    mov r0, r2\n")
+            } else {
+                if ip.a.kind != 0 {
+                    emit_load_a(ctx, b, ip, "r0")
+                }
+            }
+            if ctx.frame_size > 0 {
+                emit_cstr(b, "    add sp, ")
+                emit_i64(b, ctx.frame_size)
+                emit_byte(b, 10)
+            }
+            emit_cstr(b, "    pop bp\n    ret\n")
+            ii = ii + 1
+            continue
+        }
+
+        ii = ii + 1
+    }
+    if ctx.frame_size > 0 {
+        emit_cstr(b, "    add sp, ")
+        emit_i64(b, ctx.frame_size)
+        emit_byte(b, 10)
+    }
+    emit_cstr(b, "    pop bp\n    ret\n")
+}
+
+export fn generate_lasm(m: ptr<IRModule>, out: ptr<AsmBuf>) {
+    ctx: CodegenCtx
+    ctx.m = m
+    buf_init(out)
+    ctx.slot_cap = 8192
+    ctx.slot_count = 0
+    ctx.slots = alloc(8192 * sizeof(SlotEntry)) as ptr<SlotEntry>
+    ctx.ext_cap = 256
+    ctx.ext_count = 0
+    ctx.exts = alloc(256 * sizeof(ExtSym)) as ptr<ExtSym>
+    ctx.frame_size = 0
+    ctx.temps_base = 0
+    ctx.sret_slot = 0
+    ctx.lbl_counter = 0
+    ctx.cur_fn_idx = 0
+
+    code_buf: AsmBuf
+    buf_init(&code_buf)
+
+    fi: i64 = 0
+    while fi < m.func_count {
+        gen_function(&ctx, &code_buf, fi)
+        fi = fi + 1
+    }
+
+    ei: i64 = 0
+    while ei < ctx.ext_count {
+        ep: ptr<ExtSym> = ((ctx.exts as i64) + (ei * sizeof(ExtSym))) as ptr<ExtSym>
+        emit_cstr(out, "extern ")
+        emit_slice(out, ep.p, ep.len)
+        emit_byte(out, 10)
+        ei = ei + 1
+    }
+    if ctx.ext_count > 0 {
+        emit_byte(out, 10)
+    }
+
+    if m.str_count > 0 {
+        emit_cstr(out, ".rodata\n")
+        si: i64 = 0
+        while si < m.str_count {
+            sp: ptr<IRString> = ((m.strings as i64) + (si * sizeof(IRString))) as ptr<IRString>
+            emit_cstr(out, "    Lstr_")
+            emit_i64(out, si)
+            emit_cstr(out, ": db \"")
+            emit_escaped_str(out, sp.p, sp.len)
+            emit_cstr(out, "\", 0\n")
+            si = si + 1
+        }
+        emit_byte(out, 10)
+    }
+
+    emit_cstr(out, ".code\n")
+    fi = 0
+    while fi < m.func_count {
+        fp: ptr<IRFunc> = ir.ir_func_ptr(m, fi)
+        if fp.is_extern == 0 {
+            if fp.is_export != 0 || low_slice_eq_cstr(fp.name_p, fp.name_len, "main") == 1 {
+                emit_cstr(out, "global ")
+                emit_func_sym(out, fp.mod_p, fp.mod_len, fp.name_p, fp.name_len)
+                emit_byte(out, 10)
+            }
+        }
+        fi = fi + 1
+    }
+
+    emit_slice(out, code_buf.data, code_buf.len)
+    free(code_buf.data)
+    free(ctx.slots as ptr<u8>)
+    free(ctx.exts as ptr<u8>)
+}
