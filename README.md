@@ -2,13 +2,13 @@
 
 ![Loom-Logo](img/loomlogo.png)
 
-A compiled programming language with assembly-like syntax, static typing, and direct compilation to x86-64 machine code.
+A compiled programming language with assembly-like syntax, static typing, and direct compilation to x86-64 machine code — now **100% self-hosted**.
 
-Current version: **1.26.12 - Release** (also available on Linux x86_64)
+Current version: **2.26.12 - Self-Hosted Release** (BasisX Open Code Foundation)
 
 ## About
 
-LOOM is designed as a language capable of bootstrapping itself. The first version of the compiler is written in Python 3.14.4, generates PE/COFF object files directly, and links via MinGW gcc. In version **2.xx.xx**, the compiler and linker are planned to be rewritten in LOOM itself.
+LOOM is designed as a language capable of bootstrapping itself. Starting with version **2.26.12**, LOOM achieves full self-hosting: the compiler (`llc`), assembler (`lasm`), PE/COFF linker (`llink`), and unified driver (`bolc`) form a standalone native toolchain with zero dependency on Python, LLVM, or MinGW-w64 gcc.
 
 The syntax is intentionally low-level — an assembly-like three-address code with structured blocks. Memory management is manual. There are no hidden allocations, type casts, or calls.
 
@@ -49,21 +49,49 @@ fn main() -> i64 {
     console.print("\n")
     console.print_float(circle_area(2.0))
 
-    s: Str = string.from_cstr("Hello, LOOM 1.26.12!")
+    s: Str = string.from_cstr("Hello, LOOM 2.26.12!")
     console.println(s.p)
     ret 0
 }
 ```
 
+## Toolchain (`bolc` 1.0.0)
+
+The standalone distribution includes:
+
+- **`bolc`** (`1.0.0`) — unified compiler driver (`bolc --help`, `bolc --v-loom`, `bolc --v-lasm`)
+- **`llc`** (`v2.26.12`) — self-hosted LOOM compiler written in LOOM
+- **`lasm`** (`v1.3`) — native x86-64 assembler emitting PE/COFF `.obj` files
+- **`llink`** — native PE/COFF linker producing Windows x64 executables directly
+- **`std/` & `runtime/`** — standard library modules and native runtime
+
 ## Quick Start
 
 Requirements:
 
-- Windows 10 or 11, x86-64
-- MinGW-w64 gcc in `PATH`
-- Python 3.10+ (only if running the compiler from source)
+- Windows 10 or 11, x86-64 (no Python or external C toolchain required when using `bolc`)
 
-Running the compiler from source:
+### Using the Prebuilt Toolchain (`bolc`)
+
+Install via `bolc-installer.exe` (adds the toolchain to `PATH`), then compile and run from any directory:
+
+```text
+bolc tests/arith.loom -o arith.exe
+arith.exe
+```
+
+Other driver commands:
+
+```text
+bolc main.loom -c                  # Compile to main.obj
+bolc main.loom --emit-lasm         # Emit main.lasm assembly
+bolc main.lasm -o main.exe         # Assemble and link .lasm directly
+bolc gui.loom -luser32 -lgdi32     # Link additional Windows system libraries
+```
+
+### Bootstrapping from Source (Python Stage 0)
+
+Python 3.10+ is only needed if bootstrapping Stage 0 from scratch:
 
 ```text
 git clone https://github.com/pirwu/loom-programming-language
@@ -71,15 +99,6 @@ cd loom
 python -m loomc tests/arith.loom -o arith
 arith.exe
 ```
-
-Running the prebuilt `loom.exe`:
-
-```text
-loom tests/arith.loom -o arith
-arith.exe
-```
-
-> When using the prebuilt `loom.exe`, the `runtime.obj` file must be placed next to `loom.exe` (or in a `runtime/` folder next to it). The `std/` folder must also be located next to `loom.exe`.
 
 ## What's Supported
 
@@ -111,7 +130,7 @@ Standard library (`std/`):
 - `string`: `Str` slices (`from_cstr`, `from_parts`, `clone`, `to_cstr`), `eq`, `eq_cstr`, `cmp`, `starts_with`, `ends_with`, `contains`, `index_of`, `last_index_of`, `count`, zero-copy `slice`/`trim`, `concat`, `repeat`, `replace`, `to_upper`/`to_lower`, `parse_i64`, `from_i64`, `from_u64`
 - `math`: constants (`pi`, `tau`, `e`, `ln2`, `ln10`, `sqrt2`), trigonometry (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`), powers & logs (`sqrt`, `cbrt`, `pow`, `exp`, `log`, `log2`, `log10`, `hypot`), rounding & helpers (`floor`, `ceil`, `round`, `trunc`, `fmod`, `fabs`, `clamp_f64`, `lerp`, `approx_eq`), integer math (`abs_i64`, `pow_i64`, `gcd`, `lcm`)
 
-## What's Not Supported in 1.26.12
+## What's Not Supported in 2.26.12
 
 - Generics
 - Garbage collector
@@ -125,28 +144,34 @@ Standard library (`std/`):
 - Runtime array bounds checking
 - Loop labels
 - Passing structs larger than 8 bytes by value as function arguments (use `ptr<Struct>`)
-- Type casting between `i64` and `f64` (planned for 1.27)
-- `f32` (single precision) — planned for 1.27
+- Type casting between `i64` and `f64`
+- `f32` (single precision)
+- Register allocator & TCO in the self-hosted `llc` backend (currently emits unoptimized stack-allocated code; `-O1`/`-O2` optimizations are available in the Python reference compiler and planned for self-hosted `2.27`)
 
 ## Performance
 
-`fib(40)` benchmark — 331 million function calls.
+### Compilation Speed (`bolc` vs Python `loomc`)
 
 ```text
-cpp        0.4734s   (0.99x)
-c          0.4782s   (1.00x)
-loom       0.4169s   (0.87x)
-nodejs     2.6305s   (5.50x)
-python    37.7501s   (78.95x)
+bolc (self-hosted)      ~0.19s   (compile + assemble + link)
+python -m loomc         ~0.56s   (compile + link)
 ```
 
-LOOM v1.26.12 replaces the simple register cache with a full **Linear Scan Register Allocator** featuring **register coalescing**, **Windows x64 ABI callee-saved preservation**, **compare-and-jump fusion**, and **compact 8-bit immediate encoding**.
+### Runtime Speed — `fib(40)` Benchmark (331 million function calls)
 
-The compiler does not use LLVM or an assembler. PE/COFF object files are generated manually, and final linking is performed via MinGW gcc, which pulls in the CRT.
+```text
+cpp                     0.4734s   (0.99x)
+c                       0.4782s   (1.00x)
+loom (Python -O1/-O2)   0.4169s   (0.87x)
+loom (self-hosted 2.26) 2.1217s   (unoptimized -O0 baseline)
+nodejs                  2.6305s   (5.50x)
+python                 37.7501s  (78.95x)
+```
 
 ## Version History
 
 - **1.26.10** — stable release: integer arithmetic, pointers, structs, `fib(40)` = 2.492s.
 - **1.26.11 Pre-Release** — register cache, deferred writes, standard library in LOOM, `fib(40)` = 1.895s.
 - **1.26.11 Release** — `f64` support, register cache fixes, `fib(40)` = 0.4973s.
-- **1.26.12 Release** — Linear Scan register allocator with coalescing, `SRET` large struct returns, `f64` return via `XMM0`, cross-module type sharing, and full `io`, `mem`, `string`, `math` standard libraries, `fib(40)` = 0.4169s
+- **1.26.12 Release** — Linear Scan register allocator with coalescing, `SRET` large struct returns, `f64` return via `XMM0`, cross-module type sharing, and full `io`, `mem`, `string`, `math` standard libraries, `fib(40)` = 0.4169s.
+- **2.26.12 Self-Hosted Release** — full self-hosted toolchain (`llc` written in LOOM, native `lasm` assembler, native `llink` PE/COFF linker, and `bolc` driver), fixed-point bootstrap verified, ~3x faster build times without Python or GCC.
