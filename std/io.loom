@@ -1,0 +1,199 @@
+module io
+
+extern fn fopen(path: ptr<u8>, mode: ptr<u8>) -> ptr<u8>
+extern fn fclose(f: ptr<u8>) -> i32
+extern fn fread(buf: ptr<u8>, sz: u64, n: u64, f: ptr<u8>) -> u64
+extern fn fwrite(buf: ptr<u8>, sz: u64, n: u64, f: ptr<u8>) -> u64
+extern fn fseek(f: ptr<u8>, off: i64, whence: i32) -> i32
+extern fn ftell(f: ptr<u8>) -> i32
+extern fn fflush(f: ptr<u8>) -> i32
+extern fn feof(f: ptr<u8>) -> i32
+extern fn ferror(f: ptr<u8>) -> i32
+extern fn remove(path: ptr<u8>) -> i32
+extern fn rename(old_path: ptr<u8>, new_path: ptr<u8>) -> i32
+
+extern fn _write(fd: i32, buf: ptr<u8>, n: u32) -> i32
+extern fn strlen(s: ptr<u8>) -> u64
+
+const SEEK_SET: i32 = 0
+const SEEK_CUR: i32 = 1
+const SEEK_END: i32 = 2
+
+fn mem_zero(dst: ptr<u8>, n: i64) -> void {
+    i: i64 = 0
+    while i < n {
+        dst[i] = 0
+        i = i + 1
+    }
+    ret
+}
+
+fn mem_copy(dst: ptr<u8>, src: ptr<u8>, n: i64) -> void {
+    i: i64 = 0
+    while i < n {
+        dst[i] = src[i]
+        i = i + 1
+    }
+    ret
+}
+
+struct Str {
+    p: ptr<u8>
+    n: i64
+}
+
+struct File {
+    f: ptr<u8>
+}
+
+export fn file_open(path: ptr<u8>, mode: ptr<u8>) -> File {
+    res: File
+    res.f = fopen(path, mode)
+    ret res
+}
+
+export fn file_close(f: File) -> void {
+    if f.f != null {
+        fclose(f.f)
+    }
+    ret
+}
+
+export fn file_is_open(f: File) -> bool {
+    ret f.f != null
+}
+
+export fn file_read(f: File, buf: ptr<u8>, n: i64) -> i64 {
+    if f.f == null || n <= 0 {
+        ret 0
+    }
+    ret fread(buf, 1, n as u64, f.f) as i64
+}
+
+export fn file_write(f: File, buf: ptr<u8>, n: i64) -> i64 {
+    if f.f == null || n <= 0 {
+        ret 0
+    }
+    ret fwrite(buf, 1, n as u64, f.f) as i64
+}
+
+export fn file_seek(f: File, off: i64, whence: i32) -> bool {
+    if f.f == null {
+        ret false
+    }
+    ret fseek(f.f, off, whence) == 0
+}
+
+export fn file_tell(f: File) -> i64 {
+    if f.f == null {
+        ret -1
+    }
+    t: i32 = ftell(f.f)
+    if t < 0 {
+        ret -1
+    }
+    ret (t as i64) & 2147483647
+}
+
+export fn file_flush(f: File) -> bool {
+    if f.f == null {
+        ret false
+    }
+    ret fflush(f.f) == 0
+}
+
+export fn file_eof(f: File) -> bool {
+    if f.f == null {
+        ret true
+    }
+    ret feof(f.f) != 0
+}
+
+export fn file_error(f: File) -> bool {
+    if f.f == null {
+        ret true
+    }
+    ret ferror(f.f) != 0
+}
+
+struct StdFile {
+    fd: i32
+}
+
+export fn stdout() -> StdFile {
+    s: StdFile
+    s.fd = 1
+    ret s
+}
+
+export fn stderr() -> StdFile {
+    s: StdFile
+    s.fd = 2
+    ret s
+}
+
+export fn stdin() -> StdFile {
+    s: StdFile
+    s.fd = 0
+    ret s
+}
+
+export fn stdfile_write(s: StdFile, buf: ptr<u8>, n: i64) -> i64 {
+    if n <= 0 {
+        ret 0
+    }
+    ret _write(s.fd, buf, n as u32) as i64
+}
+
+
+export fn read_file(path: ptr<u8>) -> Str {
+    res: Str
+    res.p = null
+    res.n = 0
+    f: File = file_open(path, "rb")
+    if !file_is_open(f) {
+        ret res
+    }
+    file_seek(f, 0, SEEK_END)
+    size: i64 = file_tell(f)
+    file_seek(f, 0, SEEK_SET)
+    if size <= 0 {
+        file_close(f)
+        ret res
+    }
+    buf: ptr<u8> = alloc(size + 1)
+    mem_zero(buf, size + 1)
+    got: i64 = file_read(f, buf, size)
+    file_close(f)
+    res.p = buf
+    res.n = got
+    ret res
+}
+
+export fn write_file(path: ptr<u8>, data: ptr<u8>, n: i64) -> bool {
+    f: File = file_open(path, "wb")
+    if !file_is_open(f) {
+        ret false
+    }
+    wrote: i64 = file_write(f, data, n)
+    file_close(f)
+    ret wrote == n
+}
+
+export fn file_exists(path: ptr<u8>) -> bool {
+    f: File = file_open(path, "rb")
+    if !file_is_open(f) {
+        ret false
+    }
+    file_close(f)
+    ret true
+}
+
+export fn delete_file(path: ptr<u8>) -> bool {
+    ret remove(path) == 0
+}
+
+export fn rename_file(old_path: ptr<u8>, new_path: ptr<u8>) -> bool {
+    ret rename(old_path, new_path) == 0
+}
+

@@ -1,0 +1,721 @@
+module parser
+
+import console
+import lexer
+import ast
+
+extern fn parse_binop_prec(kind: i64) -> i64
+extern fn parse_is_compound_assign(kind: i64) -> i64
+extern fn parse_is_primitive_type(kind: i64) -> i64
+extern fn parse_int_lit(p: ptr<u8>, len: i64) -> i64
+
+export struct Parser {
+    tokens: ptr<Token>
+    count: i64
+    pos: i64
+    pool: ptr<ASTPool>
+    had_error: i64
+}
+
+export fn parser_init(p: ptr<Parser>, list: ptr<TokenList>, pool: ptr<ASTPool>) {
+    p.tokens = list.data
+    p.count = list.count
+    p.pos = 0
+    p.pool = pool
+    p.had_error = 0
+}
+
+fn tok_at(p: ptr<Parser>, idx: i64) -> ptr<Token> {
+    if idx >= p.count {
+        idx = p.count - 1
+    }
+    if idx < 0 {
+        idx = 0
+    }
+    addr: i64 = (p.tokens as i64) + (idx * 32)
+    ret addr as ptr<Token>
+}
+
+fn peek(p: ptr<Parser>, offset: i64) -> ptr<Token> {
+    ret tok_at(p, p.pos + offset)
+}
+
+fn check(p: ptr<Parser>, kind: i64) -> i64 {
+    t: ptr<Token> = peek(p, 0)
+    if t.kind == kind { ret 1 }
+    ret 0
+}
+
+fn advance(p: ptr<Parser>) -> ptr<Token> {
+    t: ptr<Token> = peek(p, 0)
+    if t.kind != TOK_EOF {
+        p.pos = p.pos + 1
+    }
+    ret t
+}
+
+fn match_tok(p: ptr<Parser>, kind: i64) -> i64 {
+    if check(p, kind) == 1 {
+        advance(p)
+        ret 1
+    }
+    ret 0
+}
+
+fn syntax_error(p: ptr<Parser>, t: ptr<Token>, msg: ptr<u8>) {
+    if p.had_error == 0 {
+        console.print("Syntax error [")
+        console.print_int((t.line as i64) & 4294967295)
+        console.print(":")
+        console.print_int((t.col as i64) & 4294967295)
+        console.print("]: ")
+        console.println(msg)
+    }
+    p.had_error = 1
+}
+
+fn expect(p: ptr<Parser>, kind: i64, msg: ptr<u8>) -> ptr<Token> {
+    if check(p, kind) == 1 {
+        ret advance(p)
+    }
+    t: ptr<Token> = peek(p, 0)
+    syntax_error(p, t, msg)
+    ret t
+}
+
+fn skip_newlines(p: ptr<Parser>) {
+    while check(p, TOK_NEWLINE) == 1 {
+        advance(p)
+    }
+}
+
+fn skip_separators(p: ptr<Parser>) {
+    while check(p, TOK_NEWLINE) == 1 || check(p, TOK_SEMICOLON) == 1 {
+        advance(p)
+    }
+}
+
+fn parse_type(p: ptr<Parser>) -> i64 {
+    t: ptr<Token> = peek(p, 0)
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+
+    if t.kind == TOK_LBRACKET {
+        advance(p)
+        sz_tok: ptr<Token> = expect(p, TOK_INT_LIT, "expected array size")
+        arr_len: i64 = parse_int_lit(sz_tok.p, sz_tok.len)
+        expect(p, TOK_RBRACKET, "expected ']'")
+        inner: i64 = parse_type(p)
+        node: i64 = ast.ast_new(p.pool, NODE_TYPE_REF, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = "array"
+        np.str_len = 5
+        np.val_i64 = arr_len
+        np.a = inner
+        ret node
+    }
+
+    if t.kind == TOK_PTR {
+        advance(p)
+        expect(p, TOK_LT, "expected '<' after ptr")
+        inner: i64 = parse_type(p)
+        expect(p, TOK_GT, "expected '>' after ptr type")
+        node: i64 = ast.ast_new(p.pool, NODE_TYPE_REF, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = "ptr"
+        np.str_len = 3
+        np.a = inner
+        ret node
+    }
+
+    if parse_is_primitive_type(t.kind) == 1 || t.kind == TOK_IDENT {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_TYPE_REF, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = t.p
+        np.str_len = t.len
+        ret node
+    }
+
+    syntax_error(p, t, "expected type name")
+    ret -1
+}
+
+fn parse_primary(p: ptr<Parser>) -> i64 {
+    t: ptr<Token> = peek(p, 0)
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+
+    if t.kind == TOK_INT_LIT {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_INT_LIT, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.val_i64 = parse_int_lit(t.p, t.len)
+        np.str_p = t.p
+        np.str_len = t.len
+        ret node
+    }
+
+    if t.kind == TOK_FLOAT_LIT {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_FLOAT_LIT, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = t.p
+        np.str_len = t.len
+        ret node
+    }
+
+    if t.kind == TOK_STRING_LIT {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_STRING_LIT, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = t.p
+        np.str_len = t.len
+        ret node
+    }
+
+    if t.kind == TOK_CHAR_LIT {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_CHAR_LIT, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = t.p
+        np.str_len = t.len
+        ret node
+    }
+
+    if t.kind == TOK_TRUE || t.kind == TOK_FALSE {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_BOOL_LIT, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        if t.kind == TOK_TRUE { np.val_i64 = 1 } else { np.val_i64 = 0 }
+        ret node
+    }
+
+    if t.kind == TOK_NULL {
+        advance(p)
+        ret ast.ast_new(p.pool, NODE_NULL_LIT, line, col)
+    }
+
+    if t.kind == TOK_IDENT {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_IDENT, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = t.p
+        np.str_len = t.len
+        ret node
+    }
+
+    if t.kind == TOK_LPAREN {
+        advance(p)
+        inner: i64 = parse_expr(p, 0)
+        expect(p, TOK_RPAREN, "expected ')'")
+        ret inner
+    }
+
+    syntax_error(p, t, "expected expression")
+    advance(p)
+    ret -1
+}
+
+fn parse_postfix(p: ptr<Parser>) -> i64 {
+    expr: i64 = parse_primary(p)
+    if expr < 0 { ret -1 }
+
+    while p.had_error == 0 {
+        t: ptr<Token> = peek(p, 0)
+        ep: ptr<ASTNode> = ast.ast_node_ptr(p.pool, expr)
+        line: i64 = (ep.line as i64) & 4294967295
+        col: i64 = (ep.col as i64) & 4294967295
+
+        if t.kind == TOK_LPAREN {
+            advance(p)
+            args_buf: [64]i64
+            argc: i64 = 0
+            if check(p, TOK_RPAREN) == 0 {
+                while p.had_error == 0 {
+                    arg_node: i64 = parse_expr(p, 0)
+                    if argc < 64 {
+                        args_buf[argc] = arg_node
+                        argc = argc + 1
+                    }
+                    if match_tok(p, TOK_COMMA) == 0 {
+                        break
+                    }
+                }
+            }
+            expect(p, TOK_RPAREN, "expected ')' after arguments")
+            start: i64 = ast.ast_commit_children(p.pool, &args_buf[0], argc)
+            call_node: i64 = ast.ast_new(p.pool, NODE_CALL, line, col)
+            cp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, call_node)
+            cp.a = expr
+            cp.b = start
+            cp.c = argc
+            expr = call_node
+            continue
+        }
+
+        if t.kind == TOK_DOT {
+            advance(p)
+            fld: ptr<Token> = expect(p, TOK_IDENT, "expected field name")
+            mem_node: i64 = ast.ast_new(p.pool, NODE_MEMBER_ACCESS, line, col)
+            mp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, mem_node)
+            mp.a = expr
+            mp.str_p = fld.p
+            mp.str_len = fld.len
+            expr = mem_node
+            continue
+        }
+
+        if t.kind == TOK_LBRACKET {
+            advance(p)
+            idx_expr: i64 = parse_expr(p, 0)
+            expect(p, TOK_RBRACKET, "expected ']'")
+            idx_node: i64 = ast.ast_new(p.pool, NODE_INDEX, line, col)
+            ip: ptr<ASTNode> = ast.ast_node_ptr(p.pool, idx_node)
+            ip.a = expr
+            ip.b = idx_expr
+            expr = idx_node
+            continue
+        }
+
+        if t.kind == TOK_AS {
+            advance(p)
+            ty_node: i64 = parse_type(p)
+            cast_node: i64 = ast.ast_new(p.pool, NODE_CAST, line, col)
+            cp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, cast_node)
+            cp.a = expr
+            cp.b = ty_node
+            expr = cast_node
+            continue
+        }
+
+        break
+    }
+
+    ret expr
+}
+
+fn parse_unary(p: ptr<Parser>) -> i64 {
+    t: ptr<Token> = peek(p, 0)
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+
+    if t.kind == TOK_MINUS || t.kind == TOK_BANG || t.kind == TOK_TILDE || t.kind == TOK_AMP || t.kind == TOK_STAR {
+        advance(p)
+        operand: i64 = parse_unary(p)
+        node: i64 = ast.ast_new(p.pool, NODE_UNOP, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.val_i64 = t.kind
+        np.str_p = t.p
+        np.str_len = t.len
+        np.a = operand
+        ret node
+    }
+
+    if t.kind == TOK_SIZEOF {
+        advance(p)
+        expect(p, TOK_LPAREN, "expected '(' after sizeof")
+        ty: i64 = parse_type(p)
+        expect(p, TOK_RPAREN, "expected ')' after sizeof type")
+        node: i64 = ast.ast_new(p.pool, NODE_SIZEOF, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.a = ty
+        ret node
+    }
+
+    ret parse_postfix(p)
+}
+
+export fn parse_expr(p: ptr<Parser>, min_prec: i64) -> i64 {
+    left: i64 = parse_unary(p)
+    if left < 0 { ret -1 }
+
+    while p.had_error == 0 {
+        t: ptr<Token> = peek(p, 0)
+        prec: i64 = parse_binop_prec(t.kind)
+        if prec == 0 || prec < min_prec {
+            break
+        }
+        advance(p)
+        right: i64 = parse_expr(p, prec + 1)
+
+        lp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, left)
+        line: i64 = (lp.line as i64) & 4294967295
+        col: i64 = (lp.col as i64) & 4294967295
+
+        bin_node: i64 = ast.ast_new(p.pool, NODE_BINOP, line, col)
+        bp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, bin_node)
+        bp.val_i64 = t.kind
+        bp.str_p = t.p
+        bp.str_len = t.len
+        bp.a = left
+        bp.b = right
+        left = bin_node
+    }
+
+    ret left
+}
+
+fn is_lvalue(pool: ptr<ASTPool>, node_idx: i64) -> i64 {
+    if node_idx < 0 { ret 0 }
+    np: ptr<ASTNode> = ast.ast_node_ptr(pool, node_idx)
+    if np.kind == NODE_IDENT { ret 1 }
+    if np.kind == NODE_MEMBER_ACCESS { ret 1 }
+    if np.kind == NODE_INDEX { ret 1 }
+    if np.kind == NODE_UNOP && np.val_i64 == TOK_STAR { ret 1 }
+    ret 0
+}
+
+fn parse_block(p: ptr<Parser>) -> i64 {
+    lb: ptr<Token> = expect(p, TOK_LBRACE, "expected '{'")
+    line: i64 = (lb.line as i64) & 4294967295
+    col: i64 = (lb.col as i64) & 4294967295
+    stmts_buf: [512]i64
+    scount: i64 = 0
+    skip_separators(p)
+    while check(p, TOK_RBRACE) == 0 && check(p, TOK_EOF) == 0 && p.had_error == 0 {
+        st: i64 = parse_stmt(p)
+        if st >= 0 && scount < 512 {
+            stmts_buf[scount] = st
+            scount = scount + 1
+        }
+        skip_separators(p)
+    }
+    expect(p, TOK_RBRACE, "expected '}'")
+    start: i64 = ast.ast_commit_children(p.pool, &stmts_buf[0], scount)
+    blk: i64 = ast.ast_new(p.pool, NODE_BLOCK, line, col)
+    bp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, blk)
+    bp.a = start
+    bp.b = scount
+    ret blk
+}
+
+fn parse_if(p: ptr<Parser>) -> i64 {
+    t: ptr<Token> = expect(p, TOK_IF, "expected 'if'")
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+    cond: i64 = parse_expr(p, 0)
+    skip_newlines(p)
+    then_blk: i64 = parse_block(p)
+    else_blk: i64 = -1
+    skip_separators(p)
+    if match_tok(p, TOK_ELSE) == 1 {
+        skip_newlines(p)
+        if check(p, TOK_IF) == 1 {
+            nested: i64 = parse_if(p)
+            one_buf: [1]i64
+            one_buf[0] = nested
+            start: i64 = ast.ast_commit_children(p.pool, &one_buf[0], 1)
+            else_blk = ast.ast_new(p.pool, NODE_BLOCK, line, col)
+            ebp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, else_blk)
+            ebp.a = start
+            ebp.b = 1
+        } else {
+            else_blk = parse_block(p)
+        }
+    }
+    node: i64 = ast.ast_new(p.pool, NODE_IF, line, col)
+    np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+    np.a = cond
+    np.b = then_blk
+    np.c = else_blk
+    ret node
+}
+
+fn parse_stmt(p: ptr<Parser>) -> i64 {
+    skip_separators(p)
+    if check(p, TOK_RBRACE) == 1 || check(p, TOK_EOF) == 1 {
+        ret -1
+    }
+    t: ptr<Token> = peek(p, 0)
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+    if t.kind == TOK_RET {
+        advance(p)
+        node: i64 = ast.ast_new(p.pool, NODE_RET, line, col)
+        if check(p, TOK_NEWLINE) == 0 && check(p, TOK_SEMICOLON) == 0 && check(p, TOK_RBRACE) == 0 {
+            val: i64 = parse_expr(p, 0)
+            np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+            np.a = val
+        }
+        ret node
+    }
+    if t.kind == TOK_IF {
+        ret parse_if(p)
+    }
+    if t.kind == TOK_WHILE {
+        advance(p)
+        cond: i64 = parse_expr(p, 0)
+        skip_newlines(p)
+        body: i64 = parse_block(p)
+        node: i64 = ast.ast_new(p.pool, NODE_WHILE, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.a = cond
+        np.b = body
+        ret node
+    }
+    if t.kind == TOK_LOOP {
+        advance(p)
+        skip_newlines(p)
+        body: i64 = parse_block(p)
+        node: i64 = ast.ast_new(p.pool, NODE_LOOP, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.a = body
+        ret node
+    }
+    if t.kind == TOK_BREAK {
+        advance(p)
+        ret ast.ast_new(p.pool, NODE_BREAK, line, col)
+    }
+    if t.kind == TOK_CONTINUE {
+        advance(p)
+        ret ast.ast_new(p.pool, NODE_CONTINUE, line, col)
+    }
+    if t.kind == TOK_JMP {
+        advance(p)
+        lbl: ptr<Token> = expect(p, TOK_IDENT, "expected label name")
+        node: i64 = ast.ast_new(p.pool, NODE_JMP, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = lbl.p
+        np.str_len = lbl.len
+        ret node
+    }
+    t1: ptr<Token> = peek(p, 1)
+    if t.kind == TOK_IDENT && t1.kind == TOK_COLON {
+        t2: ptr<Token> = peek(p, 2)
+        if t2.kind == TOK_NEWLINE {
+            advance(p)
+            advance(p)
+            node: i64 = ast.ast_new(p.pool, NODE_LABEL, line, col)
+            np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+            np.str_p = t.p
+            np.str_len = t.len
+            ret node
+        }
+        advance(p)
+        advance(p)
+        vty: i64 = parse_type(p)
+        init_val: i64 = -1
+        if match_tok(p, TOK_EQ) == 1 {
+            init_val = parse_expr(p, 0)
+        }
+        node: i64 = ast.ast_new(p.pool, NODE_VAR_DECL, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.str_p = t.p
+        np.str_len = t.len
+        np.a = vty
+        np.b = init_val
+        ret node
+    }
+    expr: i64 = parse_expr(p, 0)
+    next_t: ptr<Token> = peek(p, 0)
+    if next_t.kind == TOK_EQ || parse_is_compound_assign(next_t.kind) == 1 {
+        if is_lvalue(p.pool, expr) == 0 {
+            syntax_error(p, t, "invalid assignment target")
+            ret -1
+        }
+        op_tok: ptr<Token> = advance(p)
+        rhs: i64 = parse_expr(p, 0)
+        node: i64 = ast.ast_new(p.pool, NODE_ASSIGN, line, col)
+        np: ptr<ASTNode> = ast.ast_node_ptr(p.pool, node)
+        np.val_i64 = op_tok.kind
+        np.str_p = op_tok.p
+        np.str_len = op_tok.len
+        np.a = expr
+        np.b = rhs
+        ret node
+    }
+    stmt: i64 = ast.ast_new(p.pool, NODE_EXPR_STMT, line, col)
+    sp_node: ptr<ASTNode> = ast.ast_node_ptr(p.pool, stmt)
+    sp_node.a = expr
+    ret stmt
+}
+
+fn parse_fn_decl(p: ptr<Parser>, is_export: i64, is_extern: i64) -> i64 {
+    t: ptr<Token> = expect(p, TOK_FN, "expected 'fn'")
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+    name_tok: ptr<Token> = expect(p, TOK_IDENT, "expected function name")
+    expect(p, TOK_LPAREN, "expected '('")
+    params_buf: [64]i64
+    pcount: i64 = 0
+    if check(p, TOK_RPAREN) == 0 {
+        while p.had_error == 0 {
+            pname: ptr<Token> = expect(p, TOK_IDENT, "expected parameter name")
+            expect(p, TOK_COLON, "expected ':'")
+            ptype: i64 = parse_type(p)
+            pline: i64 = (pname.line as i64) & 4294967295
+            pcol: i64 = (pname.col as i64) & 4294967295
+            pnode: i64 = ast.ast_new(p.pool, NODE_FN_PARAM, pline, pcol)
+            pp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, pnode)
+            pp.str_p = pname.p
+            pp.str_len = pname.len
+            pp.a = ptype
+            if pcount < 64 {
+                params_buf[pcount] = pnode
+                pcount = pcount + 1
+            }
+            if match_tok(p, TOK_COMMA) == 0 {
+                break
+            }
+        }
+    }
+    expect(p, TOK_RPAREN, "expected ')'")
+    ret_ty: i64 = -1
+    if match_tok(p, TOK_ARROW) == 1 {
+        ret_ty = parse_type(p)
+    }
+    body_blk: i64 = -1
+    if is_extern == 0 {
+        skip_newlines(p)
+        body_blk = parse_block(p)
+    } else {
+        match_tok(p, TOK_SEMICOLON)
+    }
+    pstart: i64 = ast.ast_commit_children(p.pool, &params_buf[0], pcount)
+    fn_node: i64 = ast.ast_new(p.pool, NODE_FN_DECL, line, col)
+    fp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, fn_node)
+    fp.str_p = name_tok.p
+    fp.str_len = name_tok.len
+    fp.val_i64 = is_export + (is_extern * 2)
+    fp.a = ret_ty
+    fp.b = body_blk
+    fp.c = pstart
+    ret fn_node
+}
+
+fn parse_struct_decl(p: ptr<Parser>, is_export: i64) -> i64 {
+    t: ptr<Token> = expect(p, TOK_STRUCT, "expected 'struct'")
+    line: i64 = (t.line as i64) & 4294967295
+    col: i64 = (t.col as i64) & 4294967295
+    name_tok: ptr<Token> = expect(p, TOK_IDENT, "expected struct name")
+    skip_newlines(p)
+    expect(p, TOK_LBRACE, "expected '{'")
+    skip_separators(p)
+    fields_buf: [128]i64
+    fcount: i64 = 0
+    while check(p, TOK_RBRACE) == 0 && check(p, TOK_EOF) == 0 && p.had_error == 0 {
+        fname: ptr<Token> = expect(p, TOK_IDENT, "expected field name")
+        expect(p, TOK_COLON, "expected ':'")
+        ftype: i64 = parse_type(p)
+        fline: i64 = (fname.line as i64) & 4294967295
+        fcol: i64 = (fname.col as i64) & 4294967295
+        fnode: i64 = ast.ast_new(p.pool, NODE_STRUCT_FIELD, fline, fcol)
+        fp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, fnode)
+        fp.str_p = fname.p
+        fp.str_len = fname.len
+        fp.a = ftype
+        if fcount < 128 {
+            fields_buf[fcount] = fnode
+            fcount = fcount + 1
+        }
+        skip_separators(p)
+    }
+    expect(p, TOK_RBRACE, "expected '}'")
+    fstart: i64 = ast.ast_commit_children(p.pool, &fields_buf[0], fcount)
+    snode: i64 = ast.ast_new(p.pool, NODE_STRUCT_DECL, line, col)
+    sp_n: ptr<ASTNode> = ast.ast_node_ptr(p.pool, snode)
+    sp_n.str_p = name_tok.p
+    sp_n.str_len = name_tok.len
+    sp_n.val_i64 = is_export
+    sp_n.a = fstart
+    sp_n.b = fcount
+    ret snode
+}
+
+export fn parse_module(p: ptr<Parser>) -> i64 {
+    skip_separators(p)
+    mod_tok: ptr<Token> = expect(p, TOK_MODULE, "expected 'module'")
+    line: i64 = (mod_tok.line as i64) & 4294967295
+    col: i64 = (mod_tok.col as i64) & 4294967295
+    name_tok: ptr<Token> = expect(p, TOK_IDENT, "expected module name")
+    skip_separators(p)
+    while check(p, TOK_IMPORT) == 1 {
+        advance(p)
+        expect(p, TOK_IDENT, "expected module name after import")
+        skip_separators(p)
+    }
+    decls_buf: [256]i64
+    dcount: i64 = 0
+    while check(p, TOK_EOF) == 0 && p.had_error == 0 {
+        skip_separators(p)
+        if check(p, TOK_EOF) == 1 {
+            break
+        }
+        while check(p, TOK_AT) == 1 {
+            advance(p)
+            expect(p, TOK_IDENT, "expected attribute name")
+            skip_newlines(p)
+        }
+        is_exp: i64 = match_tok(p, TOK_EXPORT)
+        skip_newlines(p)
+        t: ptr<Token> = peek(p, 0)
+        decl: i64 = -1
+        if t.kind == TOK_FN {
+            decl = parse_fn_decl(p, is_exp, 0)
+        } else {
+            if t.kind == TOK_EXTERN {
+                advance(p)
+                decl = parse_fn_decl(p, is_exp, 1)
+            } else {
+                if t.kind == TOK_STRUCT {
+                    decl = parse_struct_decl(p, is_exp)
+                } else {
+                    if t.kind == TOK_CONST {
+                        advance(p)
+                        cname: ptr<Token> = expect(p, TOK_IDENT, "expected const name")
+                        cty: i64 = -1
+                        if match_tok(p, TOK_COLON) == 1 {
+                            cty = parse_type(p)
+                        }
+                        expect(p, TOK_EQ, "expected '='")
+                        cval: i64 = parse_expr(p, 0)
+                        decl = ast.ast_new(p.pool, NODE_CONST_DECL, line, col)
+                        cp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, decl)
+                        cp.str_p = cname.p
+                        cp.str_len = cname.len
+                        cp.val_i64 = is_exp
+                        cp.a = cty
+                        cp.b = cval
+                    } else {
+                        if t.kind == TOK_LET {
+                            advance(p)
+                            gname: ptr<Token> = expect(p, TOK_IDENT, "expected global name")
+                            expect(p, TOK_COLON, "expected ':'")
+                            gty: i64 = parse_type(p)
+                            gval: i64 = -1
+                            if match_tok(p, TOK_EQ) == 1 {
+                                gval = parse_expr(p, 0)
+                            }
+                            decl = ast.ast_new(p.pool, NODE_GLOBAL_VAR, line, col)
+                            gp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, decl)
+                            gp.str_p = gname.p
+                            gp.str_len = gname.len
+                            gp.val_i64 = is_exp
+                            gp.a = gty
+                            gp.b = gval
+                        } else {
+                            syntax_error(p, t, "unexpected token at top level")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if decl >= 0 && dcount < 256 {
+            decls_buf[dcount] = decl
+            dcount = dcount + 1
+        }
+        skip_separators(p)
+    }
+
+    dstart: i64 = ast.ast_commit_children(p.pool, (&decls_buf) as ptr<i64>, dcount)
+    mod_node: i64 = ast.ast_new(p.pool, NODE_MODULE, line, col)
+    mp: ptr<ASTNode> = ast.ast_node_ptr(p.pool, mod_node)
+    mp.str_p = name_tok.p
+    mp.str_len = name_tok.len
+    mp.a = dstart
+    mp.b = dcount
+    ret mod_node
+}

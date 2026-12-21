@@ -1,0 +1,140 @@
+module ast
+
+export const NODE_NONE: i64          = 0
+export const NODE_TYPE_REF: i64      = 1
+export const NODE_MODULE: i64        = 2
+export const NODE_FN_PARAM: i64      = 3
+export const NODE_FN_DECL: i64       = 4
+export const NODE_STRUCT_FIELD: i64  = 5
+export const NODE_STRUCT_DECL: i64   = 6
+export const NODE_ENUM_VARIANT: i64  = 7
+export const NODE_ENUM_DECL: i64     = 8
+export const NODE_CONST_DECL: i64    = 9
+export const NODE_GLOBAL_VAR: i64    = 10
+export const NODE_BLOCK: i64         = 11
+export const NODE_VAR_DECL: i64      = 12
+export const NODE_ASSIGN: i64        = 13
+export const NODE_RET: i64           = 14
+export const NODE_IF: i64            = 15
+export const NODE_WHILE: i64         = 16
+export const NODE_LOOP: i64          = 17
+export const NODE_BREAK: i64         = 18
+export const NODE_CONTINUE: i64      = 19
+export const NODE_LABEL: i64         = 20
+export const NODE_JMP: i64           = 21
+export const NODE_EXPR_STMT: i64     = 22
+export const NODE_INT_LIT: i64       = 23
+export const NODE_FLOAT_LIT: i64     = 24
+export const NODE_STRING_LIT: i64    = 25
+export const NODE_CHAR_LIT: i64      = 26
+export const NODE_BOOL_LIT: i64      = 27
+export const NODE_NULL_LIT: i64      = 28
+export const NODE_IDENT: i64         = 29
+export const NODE_BINOP: i64         = 30
+export const NODE_UNOP: i64          = 31
+export const NODE_CALL: i64          = 32
+export const NODE_MEMBER_ACCESS: i64 = 33
+export const NODE_INDEX: i64         = 34
+export const NODE_CAST: i64          = 35
+export const NODE_SIZEOF: i64        = 36
+
+export struct ASTNode {
+    kind: i64
+    line: i32
+    col: i32
+    str_p: ptr<u8>
+    str_len: i64
+    val_i64: i64
+    a: i64
+    b: i64
+    c: i64
+}
+
+export struct ASTPool {
+    nodes: ptr<ASTNode>
+    node_count: i64
+    node_cap: i64
+    children: ptr<i64>
+    child_count: i64
+    child_cap: i64
+}
+
+extern fn ast_init_node_fast(n: ptr<ASTNode>, kind: i64, line: i64, col: i64)
+
+export fn ast_pool_init(pool: ptr<ASTPool>) {
+    pool.node_cap = 1024
+    pool.node_count = 0
+    pool.nodes = alloc(1024 * 64) as ptr<ASTNode>
+
+    pool.child_cap = 2048
+    pool.child_count = 0
+    pool.children = alloc(2048 * 8) as ptr<i64>
+}
+
+export fn ast_pool_free(pool: ptr<ASTPool>) {
+    if (pool.nodes as i64) != 0 {
+        free(pool.nodes as ptr<u8>)
+    }
+    if (pool.children as i64) != 0 {
+        free(pool.children as ptr<u8>)
+    }
+}
+
+export fn ast_node_ptr(pool: ptr<ASTPool>, idx: i64) -> ptr<ASTNode> {
+    addr: i64 = (pool.nodes as i64) + (idx * 64)
+    ret addr as ptr<ASTNode>
+}
+
+export fn ast_new(pool: ptr<ASTPool>, kind: i64, line: i64, col: i64) -> i64 {
+    if pool.node_count >= pool.node_cap {
+        new_cap: i64 = pool.node_cap * 2
+        if new_cap < 256 {
+            new_cap = 256
+        }
+        raw: ptr<u8> = realloc(pool.nodes as ptr<u8>, new_cap * 64)
+        pool.nodes = raw as ptr<ASTNode>
+        pool.node_cap = new_cap
+    }
+    idx: i64 = pool.node_count
+    pool.node_count = pool.node_count + 1
+
+    n: ptr<ASTNode> = ast_node_ptr(pool, idx)
+	ast_init_node_fast(n, kind, line, col)
+    ret idx
+}
+
+export fn ast_push_child(pool: ptr<ASTPool>, child_idx: i64) -> i64 {
+    if pool.child_count >= pool.child_cap {
+        new_cap: i64 = pool.child_cap * 2
+        if new_cap < 512 {
+            new_cap = 512
+        }
+        raw: ptr<u8> = realloc(pool.children as ptr<u8>, new_cap * 8)
+        pool.children = raw as ptr<i64>
+        pool.child_cap = new_cap
+    }
+    pos: i64 = pool.child_count
+    pool.child_count = pool.child_count + 1
+    slot: ptr<i64> = ((pool.children as i64) + (pos * 8)) as ptr<i64>
+    *slot = child_idx
+    ret pos
+}
+
+export fn ast_get_child(pool: ptr<ASTPool>, pos: i64) -> i64 {
+    slot: ptr<i64> = ((pool.children as i64) + (pos * 8)) as ptr<i64>
+    ret *slot
+}
+
+export fn ast_commit_children(pool: ptr<ASTPool>, buf: ptr<i64>, count: i64) -> i64 {
+    if count <= 0 {
+        ret -1
+    }
+    start: i64 = pool.child_count
+    i: i64 = 0
+    while i < count {
+        p: ptr<i64> = ((buf as i64) + (i * 8)) as ptr<i64>
+        ast_push_child(pool, *p)
+        i = i + 1
+    }
+    ret start
+}
